@@ -3,9 +3,15 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-18T16:30:36Z",
-      "last_seen_id": 1,
-      "processed": {}
+      "initialized_at": "2026-12-18T18:33:09Z",
+      "last_seen_id": 2,
+      "processed": {
+        "2": {
+          "at": "2026-12-18T18:33:09Z",
+          "attempts": 0,
+          "status": "ok"
+        }
+      }
     }
   },
   "version": 1
