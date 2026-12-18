@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+
+# local secrets / scratch files
+.env
+config.local.json
+*.log
+
+# local Eitaa account session (never commit; store it as the EITAA_SESSION_JSON secret)
+eitaa_session.json
+eitaa_login_challenge.json

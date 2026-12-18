@@ -1,0 +1,16 @@
+{
+  "channels": [
+    {
+      "eitaa": "testentegal",
+      "bale": "@testentegal"
+    }
+  ],
+  "eitaa_source": "account",
+  "eitaa_account_profile": "eitaa2bale",
+  "initial_sync": "skip",
+  "max_upload_mb": 45,
+  "max_pages": 6,
+  "max_attempts": 3,
+  "attach_source_link": false,
+  "state_path": "state/state.json"
+}

@@ -1,0 +1,181 @@
+name: Eitaa account login (one-time OTP)
+
+# One-time helper that signs in to the Eitaa account used for *reading* the
+# channel and prints a session JSON to copy into the GitHub secret
+# EITAA_SESSION_JSON.
+#
+# Use it from a phone/computer:
+#   1) Actions → "Eitaa account login (one-time OTP)" → Run workflow
+#      inputs: step=request-code, phone=09xxxxxxxxx
+#   2) Eitaa sends a verification code (in-app / SMS / call).
+#   3) Run workflow again with step=sign-in, the same phone number and the OTP
+#      code you received (the short-lived code hash travels through the
+#      Actions cache automatically; leave phone_code_hash empty).
+#   4) Copy the JSON printed between --- EITAA_SESSION_JSON START/END --- and
+#      save it as the repository secret EITAA_SESSION_JSON (Settings → Secrets
+#      and variables → Actions → New repository secret).
+#   5) Delete this workflow's run history if you want (the hash/code are
+#      short-lived, the session JSON is masked in the log output).
+#
+# WARNING: the session JSON is equivalent to being logged in to that Eitaa
+# account. Use a spare/dedicated phone number, never someone's personal
+# account, and never post the JSON anywhere public.
+
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'Step 1 = request-code (send the verification code), Step 2 = sign-in (enter the code), or ping (connection test)'
+        type: choice
+        options:
+          - request-code
+          - sign-in
+          - ping
+        required: true
+        default: 'request-code'
+      phone:
+        description: 'Eitaa phone number, e.g. 989121234567 or 09121234567 (same number in both steps; not needed for ping)'
+        required: false
+        default: ''
+      otp_code:
+        description: 'Step 2 only: the verification code Eitaa sent you (SMS / call / app)'
+        required: false
+        default: ''
+      phone_code_hash:
+        description: 'Step 2 only: normally leave empty; the previous request-code run is reused'
+        required: false
+        default: ''
+      first_name:
+        description: 'Step 2 only, if Eitaa asks to create a new account: first name'
+        required: false
+        default: 'Eitaa'
+      imei:
+        description: 'Step 2 only: normally leave empty (handed over from the request-code run automatically)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install eitaa-cli (unofficial Eitaa client library)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+
+      - name: Connection test (no OTP needed)
+        if: ${{ github.event.inputs.step == 'ping' }}
+        env:
+          EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
+        run: |
+          python -m eitaa2bale.account_login ping
+
+      - name: Request OTP code
+        if: ${{ github.event.inputs.step == 'request-code' }}
+        env:
+          EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
+          EITAA_ACCOUNT_SESSION: eitaa_session.json
+          IN_PHONE: ${{ github.event.inputs.phone }}
+        run: |
+          if [ -z "$IN_PHONE" ]; then
+            echo "::error::کادر phone را با شمارهٔ ایتا پر کنید (مثال: 989121234567)"
+            exit 1
+          fi
+          python -m eitaa2bale.account_login request-code "$IN_PHONE"
+
+      # The phone_code_hash only lives ~2 minutes, so it is handed from the
+      # request-code run to the sign-in run through the Actions cache (a cache
+      # entry written by a workflow_dispatch run on this branch is readable by
+      # the next one; artifacts, by contrast, are only visible to their own
+      # run).  Keys are unique per run and sign-in restores the newest match.
+      - name: Keep the OTP challenge for the sign-in run
+        if: ${{ github.event.inputs.step == 'request-code' }}
+        uses: actions/cache/save@v4
+        with:
+          path: eitaa_login_challenge.json
+          key: eitaa-otp-${{ github.run_id }}
+
+      - name: Prepare the challenge file (sign-in)
+        if: ${{ github.event.inputs.step == 'sign-in' }}
+        run: rm -f eitaa_login_challenge.json
+
+      - name: Restore the OTP challenge from the previous run
+        if: ${{ github.event.inputs.step == 'sign-in' && github.event.inputs.phone_code_hash == '' }}
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: eitaa_login_challenge.json
+          key: eitaa-otp-latest
+          restore-keys: |
+            eitaa-otp-
+
+      - name: Resolve the phone_code_hash
+        id: challenge
+        if: ${{ github.event.inputs.step == 'sign-in' }}
+        run: |
+          HASH="${{ github.event.inputs.phone_code_hash }}"
+          if [ -f eitaa_login_challenge.json ]; then
+            # A cached challenge older than 12 minutes belongs to an earlier
+            # attempt; the verification code it refers to has expired.
+            FRESH=$(python -c "import json,time; d=json.load(open('eitaa_login_challenge.json')); e=int(d.get('epoch') or 0); print('1' if e and time.time()-e <= 720 else '0')" 2>/dev/null || echo 0)
+            if [ "$FRESH" != "1" ]; then
+              rm -f eitaa_login_challenge.json
+              echo "::notice title=Eitaa login::شناسهٔ ذخیره‌شده قدیمی بود و نادیده گرفته شد."
+            fi
+          fi
+          if [ -z "$HASH" ] && [ -f eitaa_login_challenge.json ]; then
+            HASH=$(python -c "import json;print(json.load(open('eitaa_login_challenge.json')).get('phone_code_hash',''))")
+          fi
+          if [ -f eitaa_login_challenge.json ]; then
+            PHONE_FROM_FILE=$(python -c "import json;print(json.load(open('eitaa_login_challenge.json')).get('phone_number',''))")
+            if [ -n "$PHONE_FROM_FILE" ]; then
+              echo "::add-mask::$PHONE_FROM_FILE"
+              echo "phone=$PHONE_FROM_FILE" >> "$GITHUB_OUTPUT"
+            fi
+            CODE_LEN=$(python -c "import json;print(json.load(open('eitaa_login_challenge.json')).get('code_length','') or '')" 2>/dev/null || echo "")
+            if [ -n "$CODE_LEN" ]; then
+              echo "::notice title=Eitaa login::شناسهٔ کد از اجرای request-code خوانده شد. کد این درخواست ${CODE_LEN} رقمی است."
+            else
+              echo "::notice title=Eitaa login::شناسهٔ کد از اجرای request-code خوانده شد."
+            fi
+          else
+            echo "::warning title=Eitaa login::فایل شناسهٔ کد پیدا نشد؛ برنامه یک کد تازه می‌فرستد. این اجرا را با کد جدید تکرار کنید."
+          fi
+          echo "::add-mask::$HASH"
+          echo "value=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in and print the session JSON
+        if: ${{ github.event.inputs.step == 'sign-in' }}
+        env:
+          EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
+          EITAA_OTP_CODE: ${{ github.event.inputs.otp_code }}
+          EITAA_ACCOUNT_SESSION: eitaa_session.json
+          IN_PHONE: ${{ github.event.inputs.phone }}
+          IN_HASH: ${{ steps.challenge.outputs.value }}
+          IN_FIRST_NAME: ${{ github.event.inputs.first_name }}
+          # Optional: a device id copied from the request-code run (only needed
+          # if the challenge file could not be handed over).
+          EITAA_IMEI: ${{ github.event.inputs.imei }}
+        run: |
+          PHONE="$IN_PHONE"
+          if [ -z "$PHONE" ]; then PHONE="${{ steps.challenge.outputs.phone }}"; fi
+          if [ -z "$PHONE" ]; then
+            echo "::error::شمارهٔ ایتا را در کادر phone وارد کنید (همان شمارهٔ مرحلهٔ request-code)."
+            exit 1
+          fi
+          python -m eitaa2bale.account_login sign-in \
+            "$PHONE" "$IN_HASH" "$EITAA_OTP_CODE" "$IN_FIRST_NAME"
+
+      - name: Remove the cached OTP challenge
+        if: ${{ always() && github.event.inputs.step == 'sign-in' }}
+        run: rm -f eitaa_login_challenge.json

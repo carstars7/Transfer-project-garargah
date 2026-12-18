@@ -1,0 +1,82 @@
+name: Eitaa → Bale forwarder
+
+# Runs on a schedule (GitHub Actions cron is UTC).
+#   */5 * * * *  → every 5 minutes (minimum GitHub allows)
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      send_latest:
+        description: 'Forward the newest N Eitaa posts right now (leave empty for normal sync)'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Dry run (do not send anything to Bale)'
+        type: boolean
+        required: false
+        default: false
+
+# Never run two syncs at the same time (state commit would conflict).
+concurrency:
+  group: eitaa2bale-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # needed to commit state/state.json back to the repo
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
+      EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install the Eitaa client library (account reader)
+        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+
+      - name: Forward new Eitaa posts to Bale
+        if: ${{ vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '' }}
+        env:
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          EITAA_SOURCE: ${{ vars.EITAA_SOURCE }}
+          SEND_LATEST: ${{ github.event.inputs.send_latest }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python -m eitaa2bale --config config.json --dry-run -v
+          else
+            python -m eitaa2bale --config config.json -v
+          fi
+
+      - name: Eitaa account session is not set yet
+        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
+        run: |
+          echo "::warning title=Eitaa account session missing::EITAA_SESSION_JSON secret is not set, so nothing was forwarded. Run the 'Eitaa account login (one-time OTP)' workflow once and save the printed JSON as the EITAA_SESSION_JSON secret (README, section 4-2)."
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f state/state.json ]; then
+            git add -f state/state.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(state): update eitaa2bale state [skip ci]"
+              git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            else
+              echo "State unchanged."
+            fi
+          else
+            echo "No state file yet."
+          fi

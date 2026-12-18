@@ -1,0 +1,12 @@
+{
+  "channels": {
+    "testentegal": {
+      "bale": "@testentegal",
+      "initialized": true,
+      "initialized_at": "2026-12-18T16:30:36Z",
+      "last_seen_id": 1,
+      "processed": {}
+    }
+  },
+  "version": 1
+}

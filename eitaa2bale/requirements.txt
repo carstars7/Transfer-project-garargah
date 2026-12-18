@@ -1,0 +1,10 @@
+# Core: Python standard library only (Python 3.11+).
+#
+# Reading the Eitaa channel through a signed-in account (eitaa_source="account",
+# the default) additionally needs the unofficial "eitaa-cli" library, which is
+# NOT on PyPI. It is installed from a pinned git commit:
+#
+#   python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+#
+# The GitHub workflows already do this; eitaa_source="page" (emergency fallback)
+# needs nothing extra.
