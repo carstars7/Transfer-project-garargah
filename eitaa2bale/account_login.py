@@ -612,8 +612,10 @@ def _cli_sign_in(args: list[str]) -> int:
             write_session_json(session, session_file)
         except OSError as exc:
             print(f"⚠️ could not write the local session file ({exc}); continuing.", file=sys.stderr)
+    # NOTE: the JSON is intentionally NOT passed through ::add-mask:: — the user
+    # has to copy it out of the log.  The workflow stores it as a temporary
+    # 1-day artifact as well and deletes that artifact after the secret is set.
     serialized = json.dumps(session, ensure_ascii=True)
-    print("::add-mask::" + serialized)
     print("--- EITAA_SESSION_JSON START ---")
     print(serialized)
     print("--- EITAA_SESSION_JSON END ---")

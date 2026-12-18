@@ -704,6 +704,42 @@ class DeviceIdHandoffTests(unittest.TestCase):
             self.assertEqual(written["profiles"]["eitaa2bale"]["imei"], handed)
 
 
+class SessionOutputTests(unittest.TestCase):
+    def test_session_json_is_printed_unmasked_between_markers(self):
+        """The JSON must stay readable: an ::add-mask:: line hides it in the log."""
+        import io
+        import contextlib
+        from eitaa2bale import account_login as al
+
+        calls = {}
+
+        def fake_sign_in(phone, code_hash, code, *, profile, session_file, first_name="", last_name="", imei=""):
+            calls["args"] = (phone, code_hash, code, profile, first_name, imei)
+            return {"token": "tok", "imei": "deviceimei1234__web", "phone_number": phone, "user": None}
+
+        old_sign_in = al.sign_in
+        old_argv = os.environ.get("EITAA_ACCOUNT_SESSION")
+        os.environ["EITAA_ACCOUNT_SESSION"] = "unused-session.json"
+        al.sign_in = fake_sign_in
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = al._cli_sign_in(["989121234567", "HASH", "۱۲۳۴۵", "Ali"])
+        finally:
+            al.sign_in = old_sign_in
+            if old_argv is None:
+                os.environ.pop("EITAA_ACCOUNT_SESSION", None)
+            else:
+                os.environ["EITAA_ACCOUNT_SESSION"] = old_argv
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("::add-mask::", out)
+        self.assertIn("--- EITAA_SESSION_JSON START ---", out)
+        self.assertIn('"token": "tok"', out.replace('"token":"tok"', '"token": "tok"'))
+        # Persian digits are normalized before reaching eitaa-cli.
+        self.assertEqual(calls["args"][2], "12345")
+
+
 class OtpHintTests(unittest.TestCase):
     def test_invalid_code_gets_a_retry_instruction(self):
         from eitaa2bale.account_login import _otp_hint

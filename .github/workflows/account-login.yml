@@ -174,8 +174,40 @@ jobs:
             exit 1
           fi
           python -m eitaa2bale.account_login sign-in \
-            "$PHONE" "$IN_HASH" "$EITAA_OTP_CODE" "$IN_FIRST_NAME"
+            "$PHONE" "$IN_HASH" "$EITAA_OTP_CODE" "$IN_FIRST_NAME" \
+            | tee "$RUNNER_TEMP/login.log"
 
-      - name: Remove the cached OTP challenge
+      # The job log is easy to lose (and a masked line is unreadable), so the
+      # session JSON is also stored as a short-lived artifact.
+      - name: Keep the session JSON as a 1-day artifact
+        if: ${{ github.event.inputs.step == 'sign-in' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/login.log" <<'PY'
+          import json, re, sys
+          text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          match = re.search(r"--- EITAA_SESSION_JSON START ---\s*(\{.*?\})\s*--- EITAA_SESSION_JSON END ---", text, re.S)
+          if not match:
+              print("::warning title=Eitaa login::no session JSON in the log (login probably failed)")
+              raise SystemExit(0)
+          session = json.loads(match.group(1))
+          with open("eitaa_session.json", "w", encoding="utf-8") as fh:
+              json.dump(session, fh, ensure_ascii=True)
+          print("::notice title=Eitaa login::session JSON saved to the run artifacts (name: eitaa-session-json)")
+          PY
+        continue-on-error: true
+
+      - name: Upload the session JSON (1 day retention)
+        if: ${{ github.event.inputs.step == 'sign-in' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: eitaa-session-json
+          path: eitaa_session.json
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: warn
+
+      - name: Remove the cached OTP challenge and the session file
         if: ${{ always() && github.event.inputs.step == 'sign-in' }}
-        run: rm -f eitaa_login_challenge.json
+        run: rm -f eitaa_login_challenge.json eitaa_session.json
