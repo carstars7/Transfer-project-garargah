@@ -4,13 +4,58 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-18T18:45:09Z",
-      "last_seen_id": 7,
+      "last_seen_id": 18,
       "processed": {
         "1": {
-          "at": "2026-12-18T20:16:44Z",
+          "at": "2026-12-18T20:19:51Z",
           "attempts": 0,
           "reason": "service message",
           "status": "skipped"
+        },
+        "10": {
+          "at": "2026-12-18T20:20:03Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "11": {
+          "at": "2026-12-18T20:20:05Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "12": {
+          "at": "2026-12-18T20:20:08Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "13": {
+          "at": "2026-12-18T20:20:39Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "14": {
+          "at": "2026-12-18T20:20:39Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "15": {
+          "at": "2026-12-18T20:21:24Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "16": {
+          "at": "2026-12-18T20:21:53Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "17": {
+          "at": "2026-12-18T20:21:54Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "18": {
+          "at": "2026-12-18T20:21:56Z",
+          "attempts": 0,
+          "status": "ok"
         },
         "2": {
           "at": "2026-12-18T18:45:07Z",
@@ -28,7 +73,7 @@
           "status": "ok"
         },
         "5": {
-          "at": "2026-12-18T20:16:44Z",
+          "at": "2026-12-18T20:19:51Z",
           "attempts": 0,
           "reason": "service message",
           "status": "skipped"
@@ -40,6 +85,16 @@
         },
         "7": {
           "at": "2026-12-18T20:17:47Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "8": {
+          "at": "2026-12-18T20:19:52Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "9": {
+          "at": "2026-12-18T20:20:00Z",
           "attempts": 0,
           "status": "ok"
         }
