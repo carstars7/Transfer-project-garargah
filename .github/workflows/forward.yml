@@ -1,10 +1,12 @@
 name: Eitaa → Bale forwarder
 
 # Runs on a schedule (GitHub Actions cron is UTC).
-#   */5 * * * *  → every 5 minutes (minimum GitHub allows)
+#   2,7,12,17,22,27,32,37,42,47,52,57 * * * *  → every 5 minutes
+#   (5 minutes is the minimum GitHub allows; the odd offset keeps the run away
+#    from the top of the hour, where GitHub delays or drops scheduled runs most)
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
   workflow_dispatch:
     inputs:
       send_latest:
