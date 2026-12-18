@@ -167,6 +167,7 @@ jobs:
           # if the challenge file could not be handed over).
           EITAA_IMEI: ${{ github.event.inputs.imei }}
         run: |
+          set -o pipefail
           PHONE="$IN_PHONE"
           if [ -z "$PHONE" ]; then PHONE="${{ steps.challenge.outputs.phone }}"; fi
           if [ -z "$PHONE" ]; then
