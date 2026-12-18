@@ -11,35 +11,33 @@ permissions:
 
 jobs:
   unit:
-    runs-on: ubuntu-latest
+    # ubuntu-slim (1 vCPU, $0.002/min): the cheapest GitHub runner, so the
+    # per-push self-test costs ~$0.002 per job instead of ~$0.006.
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Install the Eitaa client library (account reader)
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        run: python3 -m unittest discover -s tests -v
 
   live-eitaa:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
     needs: unit
     env:
       EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
       EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Install the Eitaa client library (account reader)
         if: env.EITAA_SESSION_JSON != ''
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
       - name: Read the live test channel (no Bale token needed)
         run: |
           if [ -n "${EITAA_SESSION_JSON:-}" ]; then
@@ -48,4 +46,4 @@ jobs:
             export EITAA_SOURCE=page
             echo "::notice::EITAA_SESSION_JSON secret is not set; reading the public page instead."
           fi
-          CHANNELS='testentegal:@testentegal' DRY_RUN=1 python -m eitaa2bale --test-eitaa -v
+          CHANNELS='testentegal:@testentegal' DRY_RUN=1 python3 -m eitaa2bale --test-eitaa -v

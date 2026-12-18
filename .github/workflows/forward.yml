@@ -1,10 +1,13 @@
 name: Eitaa → Bale forwarder
 
-# Triggered by an external free scheduler (cron-job.org) through the GitHub API:
+# Triggered by the external free scheduler cron-job.org through the GitHub API:
 #   POST /repos/<owner>/<repo>/actions/workflows/forward.yml/dispatches
 #   body: {"ref": "main"}
-# GitHub's own `schedule:` trigger is intentionally NOT used: scheduled runs have
-# been unreliable for many accounts (see README, section 5).
+# GitHub's own `schedule:` trigger has proved unreliable (it silently never fires
+# for many accounts/repos), so it is NOT registered here.  If it works for you
+# again, add a `schedule:` block back next to `workflow_dispatch:` — the handler
+# below is the same for both events, and concurrent runs are serialised by the
+# `concurrency` group (a second run finds nothing new and costs one minute).
 on:
   workflow_dispatch:
     inputs:
@@ -33,7 +36,7 @@ jobs:
     # It is a container (no Docker-in-Docker) with a 15-minute hard limit, which is
     # plenty for one sync (typically 25-40 s).
     runs-on: ubuntu-slim
-    timeout-minutes: 15
+    timeout-minutes: 8   # ubuntu-slim's hard limit is 15; a sync takes ~40 s
     env:
       EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
       EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
