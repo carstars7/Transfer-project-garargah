@@ -3,11 +3,16 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-18T18:33:09Z",
-      "last_seen_id": 2,
+      "initialized_at": "2026-12-18T18:38:39Z",
+      "last_seen_id": 3,
       "processed": {
         "2": {
           "at": "2026-12-18T18:33:09Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "3": {
+          "at": "2026-12-18T18:38:39Z",
           "attempts": 0,
           "status": "ok"
         }
