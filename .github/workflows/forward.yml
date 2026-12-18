@@ -1,12 +1,11 @@
 name: Eitaa → Bale forwarder
 
-# Runs on a schedule (GitHub Actions cron is UTC).
-#   2,7,12,17,22,27,32,37,42,47,52,57 * * * *  → every 5 minutes
-#   (5 minutes is the minimum GitHub allows; the odd offset keeps the run away
-#    from the top of the hour, where GitHub delays or drops scheduled runs most)
+# Triggered by an external free scheduler (cron-job.org) through the GitHub API:
+#   POST /repos/<owner>/<repo>/actions/workflows/forward.yml/dispatches
+#   body: {"ref": "main"}
+# GitHub's own `schedule:` trigger is intentionally NOT used: scheduled runs have
+# been unreliable for many accounts (see README, section 5).
 on:
-  schedule:
-    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
   workflow_dispatch:
     inputs:
       send_latest:
@@ -29,7 +28,11 @@ permissions:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    # ubuntu-slim = 1 vCPU / $0.002 per minute: 3x cheaper than ubuntu-latest on a
+    # private repository, so a 10-minute cadence stays inside the free allowance.
+    # It is a container (no Docker-in-Docker) with a 15-minute hard limit, which is
+    # plenty for one sync (typically 25-40 s).
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     env:
       EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
@@ -37,15 +40,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      # ubuntu-slim already ships Python 3.12 + pip + git (eitaa-cli needs >=3.11),
+      # so setup-python is skipped to keep the single billable minute short.
+      - name: Show the Python version
+        run: python3 --version
 
       - name: Install the Eitaa client library (account reader)
         if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
 
       - name: Forward new Eitaa posts to Bale
         if: ${{ vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '' }}
@@ -55,9 +59,9 @@ jobs:
           SEND_LATEST: ${{ github.event.inputs.send_latest }}
         run: |
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            python -m eitaa2bale --config config.json --dry-run -v
+            python3 -m eitaa2bale --config config.json --dry-run -v
           else
-            python -m eitaa2bale --config config.json -v
+            python3 -m eitaa2bale --config config.json -v
           fi
 
       - name: Eitaa account session is not set yet
