@@ -3,16 +3,21 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-18T18:39:23Z",
-      "last_seen_id": 3,
+      "initialized_at": "2026-12-18T18:45:09Z",
+      "last_seen_id": 4,
       "processed": {
         "2": {
-          "at": "2026-12-18T18:39:22Z",
+          "at": "2026-12-18T18:45:07Z",
           "attempts": 0,
           "status": "ok"
         },
         "3": {
-          "at": "2026-12-18T18:39:23Z",
+          "at": "2026-12-18T18:45:07Z",
+          "attempts": 0,
+          "status": "ok"
+        },
+        "4": {
+          "at": "2026-12-18T18:45:09Z",
           "attempts": 0,
           "status": "ok"
         }
