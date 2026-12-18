@@ -31,10 +31,10 @@ permissions:
 
 jobs:
   sync:
-    # ubuntu-slim = 1 vCPU / $0.002 per minute: 3x cheaper than ubuntu-latest on a
-    # private repository, so a 10-minute cadence stays inside the free allowance.
-    # It is a container (no Docker-in-Docker) with a 15-minute hard limit, which is
-    # plenty for one sync (typically 25-40 s).
+    # ubuntu-slim = 1 vCPU: the lightest standard runner.  On a public repo all
+    # standard GitHub-hosted runners are free and unlimited, so this is about
+    # staying light, not about cost.  It is a container (no Docker-in-Docker)
+    # with a 15-minute hard limit, plenty for one sync (typically 25-40 s).
     runs-on: ubuntu-slim
     timeout-minutes: 8   # ubuntu-slim's hard limit is 15; a sync takes ~40 s
     env:

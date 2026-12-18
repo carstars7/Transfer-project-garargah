@@ -11,8 +11,9 @@ permissions:
 
 jobs:
   unit:
-    # ubuntu-slim (1 vCPU, $0.002/min): the cheapest GitHub runner, so the
-    # per-push self-test costs ~$0.002 per job instead of ~$0.006.
+    # ubuntu-slim (1 vCPU): the lightest standard runner.  On a public repo all
+    # standard GitHub-hosted runners are free and unlimited; this just keeps the
+    # per-push self-test quick to spin up.
     runs-on: ubuntu-slim
     timeout-minutes: 8
     steps:
