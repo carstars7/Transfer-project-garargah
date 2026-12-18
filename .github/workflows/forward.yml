@@ -51,8 +51,15 @@ jobs:
       - name: Install the Eitaa client library (account reader)
         if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
         run: |
-          python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          for attempt in 1 2 3; do
+            if python3 -m pip install --quiet --disable-pip-version-check \
+                "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"; then
+              exit 0
+            fi
+            echo "::warning::pip install failed (attempt $attempt), retrying in a moment..."
+            sleep 10
+          done
+          exit 1
 
       - name: Forward new Eitaa posts to Bale
         if: ${{ vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '' }}

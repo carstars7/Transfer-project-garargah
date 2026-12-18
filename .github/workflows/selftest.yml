@@ -19,8 +19,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the Eitaa client library (account reader)
         run: |
-          python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          for attempt in 1 2 3; do
+            if python3 -m pip install --quiet --disable-pip-version-check \
+                "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"; then
+              exit 0
+            fi
+            echo "::warning::pip install failed (attempt $attempt), retrying in a moment..."
+            sleep 10
+          done
+          exit 1
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
 
@@ -36,8 +43,15 @@ jobs:
       - name: Install the Eitaa client library (account reader)
         if: env.EITAA_SESSION_JSON != ''
         run: |
-          python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+          for attempt in 1 2 3; do
+            if python3 -m pip install --quiet --disable-pip-version-check \
+                "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"; then
+              exit 0
+            fi
+            echo "::warning::pip install failed (attempt $attempt), retrying in a moment..."
+            sleep 10
+          done
+          exit 1
       - name: Read the live test channel (no Bale token needed)
         run: |
           if [ -n "${EITAA_SESSION_JSON:-}" ]; then
