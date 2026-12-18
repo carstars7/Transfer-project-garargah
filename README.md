@@ -272,7 +272,7 @@ Run workflow** و این‌بار `step` را بگذارید **`ping`** (شما�
 
 در <https://cron-job.org> (رایگان، بدون کارت) یک cronjob بسازید:
 
-* **URL**:
+* **URL** (به‌جای `<OWNER>` نام کاربری خودتان و به‌جای `<REPO>` نام این مخزن را بگذارید):
   ```
   https://api.github.com/repos/<OWNER>/<REPO>/actions/workflows/forward.yml/dispatches
   ```
