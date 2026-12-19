@@ -538,7 +538,7 @@
           "fingerprint": "f7ae84d4d3abf112",
           "kind": "photo",
           "media_sig": "c5c3b5d14ebac71b",
-          "rubika_attempts": 1,
+          "rubika_attempts": 2,
           "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
           "rubika_status": "failed",
           "status": "ok",
