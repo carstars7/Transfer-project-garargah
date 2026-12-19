@@ -1,17 +1,17 @@
-"""Orchestrate: read Eitaa posts → send them to Bale → persist state.
+"""Orchestrate: read Eitaa posts → send to Bale and optional Rubika → persist state.
 
-Delivery covers every content type both sides support:
+Delivery covers every content type both destinations can represent:
 
-* text (Bale Markdown: ``*bold*``, ``_italic_``, ``[label](url)``)
+* text (Bale Markdown; readable plain text on Rubika)
 * photo, video, animation (GIF), audio, voice, sticker, document
-* albums (several photo/video posts sharing one ``grouped_id``) → ``sendMediaGroup``
-* location / venue, contact, poll (rendered as a formatted text message)
-* forwards (source label) and replies (``reply_to_message_id`` when the
-  replied-to Eitaa post was forwarded before)
+* albums (Bale ``sendMediaGroup``; individual files on Rubika, whose v3 API has
+  no media-group method)
+* location / venue, contact, poll (rendered as readable text)
+* forwards (source label) and replies (destination message id when the
+  replied-to Eitaa post was successfully forwarded there before)
 
-When an Eitaa post is edited or deleted after it was forwarded, the change is
-propagated with Bale's ``editMessageText`` / ``editMessageCaption`` /
-``deleteMessage`` (Bale message ids are stored in the state file).
+Edits and deletions are propagated independently to each configured
+destination; per-destination message ids/statuses are kept in the state file.
 """
 
 from __future__ import annotations
@@ -24,6 +24,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from .bale import BaleClient, BaleError, MAX_ALBUM_CAPTION_CHARS, MAX_CAPTION_CHARS, split_text
 from .config import ChannelPair, Settings
 from .eitaa import EitaaClient, MediaItem, Post, build_eitaa_client
+from .rubika import (
+    MAX_FILE_BYTES as MAX_RUBIKA_FILE_BYTES,
+    MAX_TEXT_CHARS as MAX_RUBIKA_TEXT_CHARS,
+    RubikaClient,
+    RubikaError,
+)
 from .state import State
 
 log = logging.getLogger("eitaa2bale")
@@ -109,12 +115,19 @@ def message_ids(result: Any) -> List[int]:
 
 class Syncer:
     def __init__(self, settings: Settings, state: State,
-                 eitaa: Optional[EitaaClient] = None, bale: Optional[BaleClient] = None) -> None:
+                 eitaa: Optional[EitaaClient] = None, bale: Optional[BaleClient] = None,
+                 rubika: Optional[RubikaClient] = None) -> None:
         self.settings = settings
         self.state = state
         self.eitaa = eitaa or build_eitaa_client(settings)
-        self.bale = bale or (None if settings.dry_run else BaleClient(settings.bale_token))
-        self.stats = {"sent": 0, "skipped": 0, "failed": 0, "pairs": 0,
+        self.bale = bale or (None if settings.dry_run else BaleClient(
+            settings.bale_token, api_base=settings.bale_api_base
+        ))
+        self.rubika = rubika or (None if settings.dry_run or not settings.rubika_token else RubikaClient(
+            settings.rubika_token, api_base=settings.rubika_api_base
+        ))
+        self.stats = {"sent": 0, "rubika_sent": 0, "rubika_failed": 0,
+                      "skipped": 0, "failed": 0, "pairs": 0,
                       "edited": 0, "deleted": 0}
 
     # ------------------------------------------------------------------
@@ -130,7 +143,7 @@ class Syncer:
 
     # ------------------------------------------------------------------
     def _sync_pair(self, pair: ChannelPair) -> None:
-        entry = self.state.channel(pair.eitaa, pair.bale)
+        entry = self.state.channel(pair.eitaa, pair.bale, pair.rubika)
 
         # Manual one-off: "send the newest N posts" (used for the first test)
         if self.settings.send_latest:
@@ -138,7 +151,9 @@ class Syncer:
             return
 
         posts = self.eitaa.fetch_latest(pair.eitaa, limit_pages=self.settings.max_pages,
-                                        stop_at_id=self._stop_at_id(entry))
+                                        stop_at_id=self._stop_at_id(
+                                            entry, rubika_enabled=bool(pair.rubika and self.rubika)
+                                        ))
         if not posts:
             log.info("[%s] no posts found in the channel", pair.eitaa)
             return
@@ -151,6 +166,7 @@ class Syncer:
         last_seen = int(entry.get("last_seen_id", 0))
         by_id = {p.id: p for p in posts}
         pending: List[Post] = []
+        pending_edit_checks: List[Post] = []
         for post in posts:
             if post.is_service:
                 # "message pinned", join notifications, … — never forwarded
@@ -166,12 +182,20 @@ class Syncer:
                                 pair.eitaa, post.id, self.settings.max_attempts)
                     self.state.mark_skipped(entry, post.id, "max attempts exceeded")
             else:
-                # old post: retry explicit failures, and look for edits
+                # Old posts can need work on either destination independently.
                 record = entry["processed"].get(str(post.id))
-                if (record and record.get("status") == "failed"
-                        and self.state.should_retry(entry, post.id, self.settings.max_attempts)):
+                bale_retry = bool(
+                    record and record.get("status") == "failed"
+                    and self.state.should_retry(entry, post.id, self.settings.max_attempts)
+                )
+                if bale_retry:
                     pending.append(post)
-                elif record and record.get("status") == "ok":
+                    # _deliver_group will also retry a failed Rubika send. Check
+                    # for edits after that attempt so one destination's retry
+                    # cannot suppress an edit on the other.
+                    pending_edit_checks.append(post)
+                elif record:
+                    self._retry_rubika(pair, entry, post, record)
                     self._check_edit(pair, entry, post, record)
 
         # posts that disappeared from Eitaa → delete them on Bale too
@@ -186,16 +210,20 @@ class Syncer:
 
         log.info("[%s] %d new post(s) to forward", pair.eitaa, len(pending))
         self._deliver_group(pair, entry, pending)
+        for post in pending_edit_checks:
+            record = entry["processed"].get(str(post.id))
+            if record:
+                self._check_edit(pair, entry, post, record)
         self.state.save()
 
-    def _stop_at_id(self, entry: dict) -> Optional[int]:
+    def _stop_at_id(self, entry: dict, rubika_enabled: bool = True) -> Optional[int]:
         """Oldest post id the next read must cover (None = read the newest page).
 
         Normally that is the last forwarded post; if an older post still has
-        retries left (status ``failed``), reading continues down to it so the
-        retry can actually happen.  With edit/delete propagation enabled the
-        read also reaches ``edit_window`` posts further down so recent edits
-        and deletions can be detected.
+        retries left on either destination (or a Rubika delete is pending),
+        reading continues down to it so that work can happen. With edit/delete
+        propagation enabled the read also reaches ``edit_window`` posts further
+        down so recent edits and deletions can be detected.
         """
         if not entry.get("initialized"):
             return None
@@ -207,9 +235,20 @@ class Syncer:
                 post_id = int(key)
             except (TypeError, ValueError):
                 continue
-            if record.get("status") != "failed":
-                continue
-            if self.state.should_retry(entry, post_id, self.settings.max_attempts):
+            bale_retry = (
+                record.get("status") == "failed"
+                and self.state.should_retry(entry, post_id, self.settings.max_attempts)
+            )
+            rubika_retry = (
+                rubika_enabled
+                and record.get("rubika_status") == "failed"
+                and int(record.get("rubika_attempts", 0) or 0) < self.settings.max_attempts
+            )
+            rubika_delete_retry = (
+                rubika_enabled and self.settings.propagate_deletes
+                and record.get("rubika_status") == "delete_failed"
+            )
+            if bale_retry or rubika_retry or rubika_delete_retry:
                 stop_at = min(stop_at, post_id - 1)
         return max(stop_at, 0)
 
@@ -313,7 +352,8 @@ class Syncer:
             if len(first_text) > MAX_ALBUM_CAPTION_CHARS:
                 remainder_parts.append(first_text[MAX_ALBUM_CAPTION_CHARS:].strip())
             extra_parts = [t for i, t in enumerate(texts) if t and i != first_index]
-            reply_to = self._bale_reply_target(entry, posts[0])
+            reply_to = next((target for member in posts
+                             if (target := self._bale_reply_target(entry, member))), None)
             items = []
             for index, (post, data, filename, kind) in enumerate(payloads):
                 item = post.media[0]
@@ -363,12 +403,23 @@ class Syncer:
                 record["text_ids"] = follow_ids
                 record["bale_ids"] = [*ids, *follow_ids]
             self.stats["sent"] += 1
+        if pair.rubika and self.rubika is not None:
+            # Rubika has no album endpoint in Bot API v3, so each member is
+            # delivered as an individual file/message after Bale's real album.
+            for post in posts:
+                self._deliver_rubika(pair, entry, post)
         self.state.save()
         log.info("[%s] album of %d post(s) forwarded", pair.eitaa, len(posts))
 
     # ------------------------------------------------------------------
-    def _deliver(self, pair: ChannelPair, entry: dict, post: Post, force: bool = False) -> bool:
-        if not force and self.state.is_done(entry, post.id):
+    def _deliver(self, pair: ChannelPair, entry: dict, post: Post, force: bool = False,
+                 destinations: Optional[set[str]] = None) -> bool:
+        targets = destinations or {"bale", "rubika"}
+        record = entry.get("processed", {}).get(str(post.id)) or {}
+        bale_done = "bale" not in targets or record.get("status") == "ok"
+        rubika_done = ("rubika" not in targets or not pair.rubika or self.rubika is None
+                       or record.get("rubika_status") in ("ok", "skipped"))
+        if not force and bale_done and rubika_done:
             self.stats["skipped"] += 1
             return True
         if post.is_service and not force:
@@ -384,28 +435,38 @@ class Syncer:
                      post.is_service)
             self.stats["skipped"] += 1
             return True
-        try:
-            result = self._send_to_bale(pair, post, text,
-                                        reply_to=self._bale_reply_target(entry, post))
-        except Exception as exc:
-            log.error("[%s] post %s failed: %s", pair.eitaa, post.id, exc)
-            self.state.mark(entry, post.id, "failed", error=str(exc)[:300])
-            self.state.save()
-            self.stats["failed"] += 1
-            return False
-        sent_ids = result["ids"]
-        self.state.mark(entry, post.id, "ok",
-                        bale_ids=sent_ids,
-                        bale_primary=sent_ids[0] if sent_ids else None,
-                        text_ids=result["text_ids"],
-                        kind=self._post_kind(post),
-                        fingerprint=post_fingerprint(post, self.settings),
-                        media_sig=media_signature(post))
+
+        all_ok = True
+        if "bale" in targets and (force or not bale_done):
+            try:
+                result = self._send_to_bale(
+                    pair, post, text, reply_to=self._bale_reply_target(entry, post)
+                )
+            except Exception as exc:
+                log.error("[%s] post %s failed on Bale: %s", pair.eitaa, post.id, exc)
+                self.state.mark(entry, post.id, "failed", error=str(exc)[:300])
+                self.stats["failed"] += 1
+                all_ok = False
+            else:
+                sent_ids = result["ids"]
+                self.state.mark(entry, post.id, "ok",
+                                bale_ids=sent_ids,
+                                bale_primary=sent_ids[0] if sent_ids else None,
+                                text_ids=result["text_ids"],
+                                kind=self._post_kind(post),
+                                fingerprint=post_fingerprint(post, self.settings),
+                                media_sig=media_signature(post))
+                self.stats["sent"] += 1
+                log.info("[%s] post %s forwarded to Bale (%d message(s))",
+                         pair.eitaa, post.id, len(sent_ids) or 0)
+
+        if ("rubika" in targets and pair.rubika and self.rubika is not None
+                and (force or record.get("rubika_status") not in ("ok", "skipped"))):
+            if not self._deliver_rubika(pair, entry, post, force=force):
+                all_ok = False
+
         self.state.save()
-        self.stats["sent"] += 1
-        log.info("[%s] post %s forwarded (%d Bale message(s))",
-                 pair.eitaa, post.id, len(sent_ids) or 0)
-        return True
+        return all_ok
 
     @staticmethod
     def _post_kind(post: Post) -> str:
@@ -419,17 +480,249 @@ class Syncer:
         return "+".join(sorted(set(kinds)))
 
     def _bale_reply_target(self, entry: dict, post: Post) -> Optional[int]:
-        """Bale message id of the Eitaa post this one replies to (if forwarded)."""
+        """Bale id of the replied-to post, only if that post was sent successfully."""
         if not post.reply_to:
             return None
         record = entry.get("processed", {}).get(str(post.reply_to))
-        if not record:
+        if not record or record.get("status") != "ok":
             return None
         primary = record.get("bale_primary")
         if primary is None:
             ids = record.get("bale_ids") or []
             primary = ids[0] if ids else None
-        return int(primary) if primary else None
+        try:
+            value = int(primary)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    def _rubika_reply_target(self, entry: dict, post: Post) -> Optional[str]:
+        """Rubika id of the replied-to post, only if Rubika received that post."""
+        if not post.reply_to:
+            return None
+        record = entry.get("processed", {}).get(str(post.reply_to))
+        if not record or record.get("rubika_status") != "ok":
+            return None
+        primary = record.get("rubika_primary")
+        if primary is None:
+            ids = record.get("rubika_ids") or []
+            primary = ids[0] if ids else None
+        return str(primary) if primary not in (None, "") else None
+
+    @staticmethod
+    def _rubika_plain_text(text: str) -> str:
+        """Convert the Bale Markdown subset into readable plain Rubika text."""
+        import re
+
+        rendered = re.sub(
+            r"(?<!\\)\[([^\]]+)\]\(([^)]+)\)",
+            lambda match: f"{match.group(1)} ({match.group(2)})",
+            text or "",
+        )
+        rendered = re.sub(r"(?<!\\)\*([^*\n]+)\*", r"\1", rendered)
+        rendered = re.sub(r"(?<!\\)_([^_\n]+)_", r"\1", rendered)
+        return re.sub(r"\\([\\*_`\[\]])", r"\1", rendered)
+
+    @staticmethod
+    def _rubika_result_id(result: Any) -> Optional[str]:
+        if isinstance(result, dict):
+            value = result.get("message_id")
+            if value is not None and str(value):
+                return str(value)
+        return None
+
+    def _rubika_send_text_chunks(self, chat_id: str, text: str,
+                                 reply_to: Optional[str] = None) -> List[str]:
+        if self.rubika is None:
+            raise RubikaError("Rubika client is not configured")
+        ids: List[str] = []
+        for index, chunk in enumerate(split_text(text, MAX_RUBIKA_TEXT_CHARS)):
+            extra = {"reply_to_message_id": reply_to} if index == 0 and reply_to else {}
+            message_id = self._rubika_result_id(self.rubika.send_message(chat_id, chunk, **extra))
+            if message_id:
+                ids.append(message_id)
+        return ids
+
+    @staticmethod
+    def _rubika_file_type(item: MediaItem, kind: str, filename: str, data: bytes) -> str:
+        """Map a source attachment to Rubika's documented FileTypeEnum."""
+        lower = (filename or item.filename or "").lower()
+        mime = (item.mime or "").lower()
+        if kind in ("photo", "sticker"):
+            # Rubika Image supports common image formats up to 10 MiB; larger
+            # images can still be delivered as a generic file (50 MiB ceiling).
+            return "Image" if len(data) <= 10 * 1024 * 1024 else "File"
+        if kind == "video":
+            return "Video" if lower.endswith(".mp4") or mime == "video/mp4" else "File"
+        if kind == "animation":
+            return "Gif" if lower.endswith(".mp4") or mime == "video/mp4" else "File"
+        if kind == "audio":
+            return "Music" if lower.endswith(".mp3") or mime == "audio/mpeg" else "File"
+        if kind == "voice":
+            # Rubika's documented Voice type is MP3-only; other voice codecs
+            # are preserved as ordinary downloadable files instead.
+            return "Voice" if lower.endswith(".mp3") or mime == "audio/mpeg" else "File"
+        return "File"
+
+    def _send_to_rubika(self, pair: ChannelPair, post: Post, text: str,
+                        reply_to: Optional[str] = None) -> Dict[str, List[str]]:
+        """Send one source post to Rubika, keeping all returned message ids."""
+        if self.rubika is None:
+            raise RubikaError("Rubika client is not configured")
+        chat_id = pair.rubika
+        sent_ids: List[str] = []
+        text_ids: List[str] = []
+        pending_reply = reply_to
+        body_parts = [self._rubika_plain_text(text)]
+
+        uploads = [item for item in post.media if item.kind in UPLOAD_KINDS]
+        specials = [item for item in post.media if item.kind in SPECIAL_KINDS]
+        polls = [item for item in post.media if item.kind == "poll"]
+        body_parts.extend(poll_text(item) for item in polls if poll_text(item))
+        for item in uploads:
+            if item.kind == "document" and not item.downloadable:
+                body_parts.append(f"📎 فایل پیوست: {item.title or item.filename or 'سند'}")
+        for item in specials:
+            if item.kind == "location":
+                label = "\n".join(part for part in (item.title, item.filename) if part).strip()
+                if label:
+                    body_parts.append(label)
+        body = "\n\n".join(part for part in body_parts if part).strip()
+
+        # Location/contact have native methods and accept reply_to_message_id.
+        for item in specials:
+            extra = {"reply_to_message_id": pending_reply} if pending_reply else {}
+            if item.kind == "location":
+                result = self.rubika.send_location(
+                    chat_id, item.latitude or 0.0, item.longitude or 0.0, **extra
+                )
+            else:
+                result = self.rubika.send_contact(
+                    chat_id, item.first_name or "Contact", item.phone,
+                    item.last_name or None, **extra
+                )
+            message_id = self._rubika_result_id(result)
+            if message_id:
+                sent_ids.append(message_id)
+            pending_reply = None
+
+        body_chunks = split_text(body, MAX_RUBIKA_TEXT_CHARS) if body else []
+        caption = body_chunks[0] if body_chunks else None
+        remainder_chunks = body_chunks[1:]
+        first_upload = True
+        fallback_notes: List[str] = []
+        for item in uploads:
+            payload = self._load_media(item)
+            if payload is None:
+                label = item.title or item.filename or item.kind
+                if item.kind == "document" and item.downloadable:
+                    fallback_notes.append(f"📎 فایل پیوست: {label}")
+                elif item.kind != "document":
+                    fallback_notes.append(f"📎 رسانهٔ پیوست‌شده قابل دریافت نبود: {label}")
+                continue
+            data, filename, kind = payload
+            if len(data) > MAX_RUBIKA_FILE_BYTES:
+                fallback_notes.append(f"📎 فایل از سقف روبیکا بزرگ‌تر است: {item.title or filename}")
+                continue
+            file_type = self._rubika_file_type(item, kind, filename, data)
+            result = self.rubika.send_file(
+                chat_id, data, filename, file_type,
+                text=caption if first_upload else None,
+                reply_to_message_id=pending_reply,
+            )
+            message_id = self._rubika_result_id(result)
+            if message_id:
+                sent_ids.append(message_id)
+            pending_reply = None
+            first_upload = False
+
+        # If every attachment failed to download, retain the original text in a
+        # normal message. Otherwise only the text beyond the first file caption
+        # is sent separately.
+        if not uploads or first_upload:
+            if body_chunks:
+                chunks = body_chunks
+            else:
+                chunks = []
+            if chunks:
+                new_ids = self._rubika_send_text_chunks(chat_id, "\n\n".join(chunks), pending_reply)
+                sent_ids.extend(new_ids)
+                text_ids.extend(new_ids)
+        elif remainder_chunks:
+            new_ids = self._rubika_send_text_chunks(chat_id, "\n\n".join(remainder_chunks))
+            sent_ids.extend(new_ids)
+            text_ids.extend(new_ids)
+
+        if fallback_notes:
+            note_ids = self._rubika_send_text_chunks(chat_id, "\n".join(fallback_notes))
+            sent_ids.extend(note_ids)
+            text_ids.extend(note_ids)
+        if post.unsupported:
+            note = "محتوای پشتیبانی‌نشده در ایتا: " + "، ".join(post.unsupported)
+            note_ids = self._rubika_send_text_chunks(chat_id, note)
+            sent_ids.extend(note_ids)
+            text_ids.extend(note_ids)
+        return {"ids": sent_ids, "text_ids": text_ids}
+
+    def _deliver_rubika(self, pair: ChannelPair, entry: dict, post: Post,
+                        force: bool = False) -> bool:
+        """Deliver to Rubika independently of Bale so a partial failure never duplicates Bale."""
+        record = entry.setdefault("processed", {}).setdefault(str(post.id), {"attempts": 0})
+        status = record.get("rubika_status")
+        attempts = int(record.get("rubika_attempts", 0) or 0)
+        if not force and status in ("ok", "skipped"):
+            return True
+        if not force and status == "failed" and attempts >= self.settings.max_attempts:
+            record["rubika_status"] = "skipped"
+            record["rubika_error"] = record.get("rubika_error") or "max attempts exceeded"
+            self.state.dirty = True
+            log.warning("[%s] Rubika post %s exceeded %d attempts; skipping",
+                        pair.eitaa, post.id, self.settings.max_attempts)
+            return True
+        try:
+            result = self._send_to_rubika(
+                pair, post, format_post_text(post, self.settings),
+                reply_to=self._rubika_reply_target(entry, post),
+            )
+        except Exception as exc:
+            record["rubika_status"] = "failed"
+            record["rubika_attempts"] = attempts + 1
+            record["rubika_error"] = str(exc)[:300]
+            self.state.dirty = True
+            self.stats["rubika_failed"] += 1
+            self.stats["failed"] += 1
+            log.error("[%s] post %s failed on Rubika: %s", pair.eitaa, post.id, exc)
+            return False
+
+        ids = result["ids"]
+        record.update({
+            "rubika_status": "ok",
+            "rubika_attempts": 0,
+            "rubika_ids": ids,
+            "rubika_primary": ids[0] if ids else None,
+            "rubika_text_ids": result["text_ids"],
+            "rubika_kind": self._post_kind(post),
+            "rubika_fingerprint": post_fingerprint(post, self.settings),
+            "rubika_media_sig": media_signature(post),
+        })
+        record.pop("rubika_error", None)
+        self.state.dirty = True
+        self.stats["rubika_sent"] += 1
+        log.info("[%s] post %s forwarded to Rubika (%d message(s))",
+                 pair.eitaa, post.id, len(ids))
+        return True
+
+    def _retry_rubika(self, pair: ChannelPair, entry: dict, post: Post, record: dict) -> None:
+        if not pair.rubika or self.rubika is None or record.get("rubika_status") != "failed":
+            return
+        if int(record.get("rubika_attempts", 0) or 0) >= self.settings.max_attempts:
+            record["rubika_status"] = "skipped"
+            record["rubika_error"] = record.get("rubika_error") or "max attempts exceeded"
+            self.state.dirty = True
+            log.warning("[%s] Rubika post %s exceeded %d attempts; skipping",
+                        pair.eitaa, post.id, self.settings.max_attempts)
+            return
+        self._deliver_rubika(pair, entry, post)
 
     # ------------------------------------------------------------------
     def _send_to_bale(self, pair: ChannelPair, post: Post, text: str,
@@ -631,51 +924,130 @@ class Syncer:
         """Compare a previously forwarded post with its current Eitaa content."""
         if not self.settings.propagate_edits:
             return
-        stored = record.get("fingerprint")
         current = post_fingerprint(post, self.settings)
-        if not stored:
-            # legacy record from before fingerprints existed: adopt the current
-            # content as the baseline so future edits are detected
+        current_media_sig = media_signature(post)
+        bale_active = record.get("status") == "ok"
+        rubika_active = bool(pair.rubika and record.get("rubika_status") == "ok")
+        stored = record.get("fingerprint")
+        rubika_stored = record.get("rubika_fingerprint")
+
+        # Adopt a baseline independently for each destination. In particular,
+        # a Bale failure must not hide an edit to a Rubika message that already
+        # succeeded (and vice versa).
+        if bale_active and not stored:
             record["fingerprint"] = current
-            record["media_sig"] = media_signature(post)
+            record["media_sig"] = current_media_sig
+            stored = current
             self.state.dirty = True
-            return
-        if stored == current:
-            return
-        if not record.get("bale_ids"):
-            # forwarded before Bale message ids were recorded: the old Bale
-            # message cannot be addressed, so only adopt the new content
-            record["fingerprint"] = current
-            record["media_sig"] = media_signature(post)
-            record["edit_note"] = "no Bale message id recorded"
+        if rubika_active and not rubika_stored:
+            record["rubika_fingerprint"] = current
+            record["rubika_media_sig"] = current_media_sig
+            rubika_stored = current
             self.state.dirty = True
-            log.info("[%s] post %s was edited on Eitaa but no Bale message id is "
-                     "recorded; skipping the update", pair.eitaa, post.id)
+
+        bale_changed = bool(bale_active and stored and stored != current)
+        rubika_changed = bool(rubika_active and rubika_stored and rubika_stored != current)
+        if not bale_changed and not rubika_changed:
             return
-        log.info("[%s] post %s was edited on Eitaa → updating Bale", pair.eitaa, post.id)
+        log.info("[%s] post %s was edited on Eitaa → updating configured destinations",
+                 pair.eitaa, post.id)
         if self.settings.dry_run:
             self.stats["edited"] += 1
             return
-        try:
-            ok = self._apply_edit(pair, entry, post, record)
-        except Exception as exc:
-            log.error("[%s] edit of post %s failed: %s", pair.eitaa, post.id, exc)
-            record["edit_error"] = str(exc)[:200]
-            self.stats["failed"] += 1
-            self.state.dirty = True
-            return
-        if ok:
+
+        any_updated = False
+        if bale_changed:
+            if not record.get("bale_ids"):
+                # The old Bale message cannot be addressed; adopt a new baseline.
+                record["fingerprint"] = current
+                record["media_sig"] = media_signature(post)
+                record["edit_note"] = "no Bale message id recorded"
+                self.state.dirty = True
+            else:
+                try:
+                    updated = self._apply_edit(pair, entry, post, record)
+                    if not updated:
+                        self._delete_bale_messages(pair, record, reason="replaced by edit")
+                        updated = self._deliver(
+                            pair, entry, post, force=True, destinations={"bale"}
+                        )
+                except Exception as exc:
+                    log.error("[%s] Bale edit of post %s failed: %s", pair.eitaa, post.id, exc)
+                    record["edit_error"] = str(exc)[:200]
+                    self.stats["failed"] += 1
+                    self.state.dirty = True
+                    updated = False
+                if updated:
+                    record["fingerprint"] = current
+                    record["media_sig"] = media_signature(post)
+                    record["edited_count"] = int(record.get("edited_count") or 0) + 1
+                    record.pop("edit_error", None)
+                    self.state.dirty = True
+                    any_updated = True
+
+        if rubika_changed:
+            if not record.get("rubika_ids"):
+                record["rubika_fingerprint"] = current
+                record["rubika_media_sig"] = media_signature(post)
+                record["rubika_edit_note"] = "no Rubika message id recorded"
+                self.state.dirty = True
+            else:
+                try:
+                    updated = self._apply_rubika_edit(pair, post, record)
+                    if not updated:
+                        _removed, errors = self._delete_rubika_messages(pair, record)
+                        if errors:
+                            raise RubikaError("could not delete the old Rubika message(s): "
+                                              + "; ".join(errors))
+                        updated = self._deliver(
+                            pair, entry, post, force=True, destinations={"rubika"}
+                        )
+                    if updated:
+                        record["rubika_fingerprint"] = current
+                        record["rubika_media_sig"] = media_signature(post)
+                        record["rubika_edited_count"] = int(record.get("rubika_edited_count") or 0) + 1
+                        record.pop("rubika_edit_error", None)
+                        self.state.dirty = True
+                        any_updated = True
+                except Exception as exc:
+                    log.error("[%s] Rubika edit of post %s failed: %s", pair.eitaa, post.id, exc)
+                    record["rubika_edit_error"] = str(exc)[:200]
+                    self.stats["failed"] += 1
+                    self.state.dirty = True
+
+        if any_updated:
             self.stats["edited"] += 1
-            record["fingerprint"] = current
-            record["media_sig"] = media_signature(post)
-            record["edited_count"] = int(record.get("edited_count") or 0) + 1
-            record.pop("edit_error", None)
-            self.state.dirty = True
             log.info("[%s] post %s edit propagated", pair.eitaa, post.id)
-        else:
-            # the edit could not be applied in place → replace the message(s)
-            self._delete_bale_messages(pair, record, reason="replaced by edit")
-            self._deliver(pair, entry, post, force=True)
+
+    def _apply_rubika_edit(self, pair: ChannelPair, post: Post, record: dict) -> bool:
+        """Edit a plain Rubika text message; files and special posts are replaced."""
+        if self.rubika is None:
+            raise RubikaError("Rubika client is not configured")
+        kind = record.get("rubika_kind") or self._post_kind(post)
+        if kind not in ("text", "poll"):
+            return False
+        if post.unsupported or (post.media and not all(item.kind == "poll" for item in post.media)):
+            return False
+        ids = [str(value) for value in (record.get("rubika_ids") or []) if value not in (None, "")]
+        if not ids:
+            return False
+        text = self._rubika_plain_text(format_post_text(post, self.settings))
+        poll_blocks = [poll_text(item) for item in post.media if item.kind == "poll"]
+        text = "\n\n".join(part for part in [text, *poll_blocks] if part).strip()
+        parts = split_text(text, MAX_RUBIKA_TEXT_CHARS) if text else []
+        if not parts:
+            return False
+        self.rubika.edit_message_text(pair.rubika, ids[0], parts[0])
+        _removed, errors = self._delete_rubika_ids(pair.rubika, ids[1:])
+        if errors:
+            raise RubikaError("could not remove stale Rubika text chunk(s): " + "; ".join(errors))
+        new_tail: List[str] = []
+        if len(parts) > 1:
+            new_tail = self._rubika_send_text_chunks(pair.rubika, "\n\n".join(parts[1:]))
+        record["rubika_ids"] = [ids[0], *new_tail]
+        record["rubika_primary"] = ids[0]
+        record["rubika_text_ids"] = new_tail
+        return True
 
     def _apply_edit(self, pair: ChannelPair, entry: dict, post: Post, record: dict) -> bool:
         """Apply an edit in place with Bale's edit methods.
@@ -731,7 +1103,7 @@ class Syncer:
 
     def _check_deletes(self, pair: ChannelPair, entry: dict, posts: List[Post],
                        by_id: Dict[int, Post]) -> None:
-        """Delete Bale messages of Eitaa posts that no longer exist."""
+        """Delete destination messages for Eitaa posts that no longer exist."""
         if not self.settings.propagate_deletes:
             return
         floor = getattr(self.eitaa, "last_fetch_coverage", None)
@@ -746,32 +1118,45 @@ class Syncer:
                 post_id = int(key)
             except (TypeError, ValueError):
                 continue
-            if post_id < floor or post_id > last_seen:
+            if post_id < floor or post_id > last_seen or post_id in by_id:
                 continue
-            if record.get("status") != "ok":
-                continue
-            if post_id in by_id:
-                continue
-            missing.append(post_id)
+            needs_bale = record.get("status") == "ok"
+            needs_rubika = bool(pair.rubika and record.get("rubika_status") in ("ok", "delete_failed"))
+            if needs_bale or needs_rubika:
+                missing.append(post_id)
         if missing:
             missing = self._confirm_missing(pair, missing)
         for post_id in sorted(missing):
             record = entry["processed"][str(post_id)]
-            log.info("[%s] post %s was deleted on Eitaa → removing it on Bale",
+            log.info("[%s] post %s was deleted on Eitaa → removing destination messages",
                      pair.eitaa, post_id)
             if self.settings.dry_run:
                 self.stats["deleted"] += 1
                 continue
-            ids = [int(i) for i in (record.get("bale_ids") or []) if isinstance(i, int)]
-            if not ids:
+
+            removed_or_failed = False
+            if record.get("status") == "ok":
+                removed, errors = self._delete_bale_messages(pair, record, reason="deleted on Eitaa")
                 self.state.mark(entry, post_id, "deleted",
-                                reason="no bale message id recorded")
-                self.stats["deleted"] += 1
-                continue
-            removed, errors = self._delete_bale_messages(pair, record, reason="deleted on Eitaa")
-            self.state.mark(entry, post_id, "deleted",
-                            delete_error=("; ".join(errors)[:200] if errors else None))
-            if removed or errors:
+                                delete_error=("; ".join(errors)[:200] if errors else None))
+                if not errors:
+                    record.pop("delete_error", None)
+                removed_or_failed = bool(removed or errors)
+            if pair.rubika and record.get("rubika_status") not in (None, "deleted", "skipped"):
+                if (record.get("rubika_status") in ("ok", "delete_failed")
+                        and record.get("rubika_ids")):
+                    removed, errors = self._delete_rubika_messages(pair, record)
+                    record["rubika_status"] = "delete_failed" if errors else "deleted"
+                    if errors:
+                        record["rubika_delete_error"] = "; ".join(errors)[:200]
+                    else:
+                        record.pop("rubika_delete_error", None)
+                    removed_or_failed = bool(removed or errors) or removed_or_failed
+                else:
+                    # The source disappeared before a Rubika message was sent.
+                    record["rubika_status"] = "deleted"
+                self.state.dirty = True
+            if removed_or_failed:
                 self.stats["deleted"] += 1
 
     def _confirm_missing(self, pair: ChannelPair, candidates: List[int]) -> List[int]:
@@ -824,6 +1209,32 @@ class Syncer:
             log.warning("[%s] could not delete %d Bale message(s): %s",
                         pair.eitaa, len(errors), "; ".join(errors))
         return removed, errors
+
+    def _delete_rubika_ids(self, chat_id: str, message_ids: List[str]) -> Tuple[int, List[str]]:
+        if self.rubika is None:
+            return 0, ["Rubika client is not configured"]
+        removed = 0
+        errors: List[str] = []
+        for message_id in message_ids:
+            try:
+                self.rubika.delete_message(chat_id, str(message_id))
+                removed += 1
+            except RubikaError as exc:
+                text = str(exc)
+                lowered = text.lower()
+                if "not found" in lowered or "not exist" in lowered or "message_not_found" in lowered:
+                    removed += 1
+                else:
+                    errors.append(text[:120])
+            except Exception as exc:  # pragma: no cover - defensive
+                errors.append(str(exc)[:120])
+        if errors:
+            log.warning("could not delete %d Rubika message(s): %s", len(errors), "; ".join(errors))
+        return removed, errors
+
+    def _delete_rubika_messages(self, pair: ChannelPair, record: dict) -> Tuple[int, List[str]]:
+        ids = [str(value) for value in (record.get("rubika_ids") or []) if value not in (None, "")]
+        return self._delete_rubika_ids(pair.rubika, ids)
 
     def _delete_single(self, chat_id: str, message_id: int) -> None:
         if self.bale is None:

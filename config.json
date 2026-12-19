@@ -2,7 +2,8 @@
   "channels": [
     {
       "eitaa": "testentegal",
-      "bale": "@testentegal"
+      "bale": "@testentegal",
+      "rubika": "c0ENv9g0891896a38ad65fad9a0632e0"
     }
   ],
   "eitaa_source": "account",

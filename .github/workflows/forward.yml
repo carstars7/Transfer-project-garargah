@@ -1,4 +1,4 @@
-name: Eitaa → Bale forwarder
+name: Eitaa → Bale + Rubika forwarder
 
 # Triggered by the external free scheduler cron-job.org through the GitHub API:
 #   POST /repos/<owner>/<repo>/actions/workflows/forward.yml/dispatches
@@ -16,14 +16,21 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Dry run (do not send anything to Bale)'
+        description: 'Dry run (do not send anything to any destination)'
+        type: boolean
+        required: false
+        default: false
+      discover_rubika_chats:
+        description: 'Only query Rubika updates and print chat IDs (does not forward anything)'
         type: boolean
         required: false
         default: false
 
-# Never run two syncs at the same time (state commit would conflict).
+# Never run two syncs at the same time (state commit would conflict). The
+# read-only Rubika chat-id lookup uses a separate group so it cannot cancel or
+# be cancelled by a normal forwarding run.
 concurrency:
-  group: eitaa2bale-sync
+  group: ${{ github.event.inputs.discover_rubika_chats == 'true' && 'rubika-chat-id-discovery' || 'eitaa2bale-sync' }}
   cancel-in-progress: false
 
 permissions:
@@ -49,7 +56,7 @@ jobs:
         run: python3 --version
 
       - name: Install the Eitaa client library (account reader)
-        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
         run: |
           for attempt in 1 2 3; do
             if python3 -m pip install --quiet --disable-pip-version-check \
@@ -61,10 +68,125 @@ jobs:
           done
           exit 1
 
-      - name: Forward new Eitaa posts to Bale
-        if: ${{ vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '' }}
+      - name: Discover Rubika channel chat IDs without forwarding
+        if: ${{ github.event.inputs.discover_rubika_chats == 'true' }}
+        env:
+          RUBIKA_BOT_TOKEN: ${{ secrets.RUBIKA_BOT_TOKEN }}
+          RUBIKA_API_BASE: ${{ vars.RUBIKA_API_BASE }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from eitaa2bale.rubika import RubikaClient, RubikaError
+
+          token = os.environ.get("RUBIKA_BOT_TOKEN", "")
+          if not token:
+              print("RUBIKA_BOT_TOKEN secret is missing")
+              raise SystemExit(1)
+
+          client = RubikaClient(
+              token,
+              api_base=os.environ.get("RUBIKA_API_BASE") or "https://botapi.rubika.ir",
+              timeout=30,
+          )
+          try:
+              updates = client.get_updates()
+          except RubikaError as exc:
+              print(f"Rubika getUpdates failed: {exc}")
+              raise SystemExit(1)
+
+          found = {}
+          event_keys = ("channel_post", "edited_channel_post", "message", "edited_message")
+
+          def event_kind(value, path):
+              for key in event_keys:
+                  if key in path or (isinstance(value, dict) and value.get(key) is not None):
+                      return key
+              event_data = value.get("event_data") if isinstance(value, dict) else None
+              raw_type = ""
+              if isinstance(event_data, dict):
+                  raw_type = str(event_data.get("event_type") or event_data.get("update_type") or event_data.get("type") or "").lower()
+              if not raw_type and isinstance(value, dict):
+                  raw_type = str(value.get("update_type") or value.get("type") or "").lower()
+              if "channel" in raw_type and "post" in raw_type:
+                  return "channel_post"
+              if "channel" in raw_type and "message" in raw_type:
+                  return "channel_message"
+              if "message" in raw_type:
+                  return "message"
+              return "unknown"
+
+          def descriptor(value, path, kind):
+              safe_path = "/".join(str(key) for key in path[-4:]) or "root"
+              safe_keys = ",".join(sorted(str(key) for key in value.keys())) if isinstance(value, dict) else ""
+              raw_type = value.get("update_type") or value.get("type") or "" if isinstance(value, dict) else ""
+              if not isinstance(raw_type, str) or not raw_type.isascii() or len(raw_type) > 48:
+                  raw_type = ""
+              chat = value.get("chat") if isinstance(value, dict) else None
+              chat_type = chat.get("type") or chat.get("chat_type") or "" if isinstance(chat, dict) else ""
+              if not isinstance(chat_type, str) or chat_type.lower() not in {"channel", "group", "user", "bot", "private", "supergroup"}:
+                  chat_type = ""
+              event_data = value.get("event_data") if isinstance(value, dict) else None
+              event_data_fields = ",".join(sorted(str(key) for key in event_data.keys())) if isinstance(event_data, dict) else ""
+              event_data_type = event_data.get("event_type") or event_data.get("update_type") or event_data.get("type") or "" if isinstance(event_data, dict) else ""
+              if not isinstance(event_data_type, str) or not event_data_type.isascii() or len(event_data_type) > 48:
+                  event_data_type = ""
+              details = [f"update_type={kind}", f"path={safe_path}", f"fields={safe_keys or '-'}"]
+              if raw_type:
+                  details.append(f"api_type={raw_type}")
+              if chat_type:
+                  details.append(f"chat_type={chat_type.lower()}")
+              if event_data_fields:
+                  details.append(f"event_data_fields={event_data_fields}")
+              if event_data_type:
+                  details.append(f"event_data_type={event_data_type}")
+              return " ".join(details)
+
+          def add_chat_id(chat_id, value, path, kind):
+              if chat_id not in (None, ""):
+                  found.setdefault(str(chat_id), set()).add(descriptor(value, path, kind))
+
+          def collect(value, path=(), inherited_chat_id=None):
+              if isinstance(value, dict):
+                  kind = event_kind(value, path)
+                  chat_id = value.get("chat_id") or inherited_chat_id
+                  add_chat_id(chat_id, value, path, kind)
+                  chat = value.get("chat")
+                  if isinstance(chat, dict):
+                      nested_id = chat.get("chat_id") or chat.get("id")
+                      if nested_id not in (None, ""):
+                          chat_id = nested_id
+                      add_chat_id(chat_id, chat, (*path, "chat"), kind)
+                  for key, child in value.items():
+                      collect(child, (*path, key), chat_id)
+              elif isinstance(value, list):
+                  for index, child in enumerate(value):
+                      collect(child, (*path, str(index)), inherited_chat_id)
+
+          collect(updates)
+
+          def workflow_command_escape(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          if not found:
+              message = "No chat IDs found in pending updates. Post a test message in the channel and run this diagnostic again."
+              print(message)
+              print(f"::notice title=Rubika chat ID::{workflow_command_escape(message)}")
+              raise SystemExit(0)
+
+          print("Rubika chat IDs found (message contents and bot token are not printed):")
+          for chat_id, details in sorted(found.items()):
+              event = " | ".join(sorted(details))
+              result = f"chat_id={chat_id} {event}"
+              print(result)
+              print(f"::notice title=Rubika chat ID::{workflow_command_escape(result)}")
+          PY
+
+      - name: Forward new Eitaa posts to configured destinations
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && (vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '') }}
         env:
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          RUBIKA_BOT_TOKEN: ${{ secrets.RUBIKA_BOT_TOKEN }}
+          RUBIKA_API_BASE: ${{ vars.RUBIKA_API_BASE }}
           EITAA_SOURCE: ${{ vars.EITAA_SOURCE }}
           SEND_LATEST: ${{ github.event.inputs.send_latest }}
         run: |
@@ -79,7 +201,7 @@ jobs:
       # last lines of the output are also published as annotations so the error
       # can be read from the run's checks API (or the run page).
       - name: Publish the failure reason as an annotation
-        if: failure()
+        if: ${{ failure() && github.event.inputs.discover_rubika_chats != 'true' }}
         run: |
           LOG="$RUNNER_TEMP/forward.log"
           if [ ! -f "$LOG" ]; then
@@ -96,12 +218,12 @@ jobs:
           done
 
       - name: Eitaa account session is not set yet
-        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
         run: |
           echo "::warning title=Eitaa account session missing::EITAA_SESSION_JSON secret is not set, so nothing was forwarded. Run the 'Eitaa account login (one-time OTP)' workflow once and save the printed JSON as the EITAA_SESSION_JSON secret (README, section 4-2)."
 
       - name: Save state
-        if: always()
+        if: ${{ always() && github.event.inputs.discover_rubika_chats != 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
