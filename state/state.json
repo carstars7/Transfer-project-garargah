@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-18T18:45:09Z",
-      "last_seen_id": 27,
+      "last_seen_id": 29,
       "processed": {
         "1": {
           "at": "2026-12-19T09:17:43Z",
@@ -15,106 +15,176 @@
         "10": {
           "at": "2026-12-18T20:20:03Z",
           "attempts": 0,
+          "fingerprint": "a1616667bcc7e63a",
+          "media_sig": "ef2df16597155c30",
           "status": "ok"
         },
         "11": {
           "at": "2026-12-18T20:20:05Z",
           "attempts": 0,
+          "fingerprint": "73f339ab94012b32",
+          "media_sig": "cc2461293f1b1199",
           "status": "ok"
         },
         "12": {
           "at": "2026-12-18T20:20:08Z",
           "attempts": 0,
+          "fingerprint": "846bb128f352c601",
+          "media_sig": "84606c25540c6535",
           "status": "ok"
         },
         "13": {
           "at": "2026-12-18T20:20:39Z",
           "attempts": 0,
+          "fingerprint": "d6ef998a97d3066b",
+          "media_sig": "066f9b8254ac1aec",
           "status": "ok"
         },
         "14": {
           "at": "2026-12-18T20:20:39Z",
           "attempts": 0,
+          "fingerprint": "21d7166e62067d1b",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "15": {
           "at": "2026-12-18T20:21:24Z",
           "attempts": 0,
+          "fingerprint": "72547ac20751ebaf",
+          "media_sig": "745e9d77af7c6eaa",
           "status": "ok"
         },
         "16": {
           "at": "2026-12-18T20:21:53Z",
           "attempts": 0,
+          "fingerprint": "6f3b336ccb4d957f",
+          "media_sig": "c602eb0da28ab76d",
           "status": "ok"
         },
         "17": {
           "at": "2026-12-18T20:21:54Z",
           "attempts": 0,
+          "fingerprint": "86855998057a5d2c",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "18": {
           "at": "2026-12-18T20:21:56Z",
           "attempts": 0,
+          "fingerprint": "24f1d1b174e9c9d8",
+          "media_sig": "029f59f17358fe7a",
           "status": "ok"
         },
         "19": {
           "at": "2026-12-18T20:24:44Z",
           "attempts": 0,
+          "fingerprint": "7cef8340bb48b2a5",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "2": {
           "at": "2026-12-18T18:45:07Z",
           "attempts": 0,
+          "fingerprint": "dfb3b3e5217d996f",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "20": {
           "at": "2026-12-18T20:32:08Z",
           "attempts": 0,
+          "fingerprint": "be651ec10b4c0c40",
+          "media_sig": "a4425ac7e1c63e14",
           "status": "ok"
         },
         "21": {
           "at": "2026-12-18T21:33:52Z",
           "attempts": 0,
+          "fingerprint": "b6e93c12dbc981f3",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "22": {
           "at": "2026-12-19T05:25:52Z",
           "attempts": 0,
+          "fingerprint": "ef5192b68e3c3cbd",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "23": {
           "at": "2026-12-19T08:58:11Z",
           "attempts": 0,
+          "fingerprint": "c8b6a8b3c060826b",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "24": {
           "at": "2026-12-19T09:04:16Z",
           "attempts": 0,
+          "fingerprint": "be459372a66eb893",
+          "media_sig": "5d4bbdf959af1b90",
           "status": "ok"
         },
         "25": {
           "at": "2026-12-19T09:12:08Z",
           "attempts": 0,
+          "fingerprint": "6d9d429ec65bac6a",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "26": {
           "at": "2026-12-19T09:12:08Z",
           "attempts": 0,
+          "fingerprint": "139ccf47277d0bc0",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "27": {
           "at": "2026-12-19T09:17:44Z",
           "attempts": 0,
+          "fingerprint": "4a6ea8594dcd44ac",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
+        },
+        "28": {
+          "at": "2026-12-19T09:21:46Z",
+          "attempts": 0,
+          "bale_ids": [
+            38
+          ],
+          "bale_primary": 38,
+          "fingerprint": "bc3f0221f3e93f52",
+          "kind": "animation",
+          "media_sig": "21dc917f4bccc30d",
+          "status": "ok",
+          "text_ids": []
+        },
+        "29": {
+          "at": "2026-12-19T09:21:47Z",
+          "attempts": 0,
+          "bale_ids": [
+            39
+          ],
+          "bale_primary": 39,
+          "fingerprint": "9077bffe8e0ac252",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            39
+          ]
         },
         "3": {
           "at": "2026-12-18T18:45:07Z",
           "attempts": 0,
+          "fingerprint": "b7397ad57acca0ff",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "4": {
           "at": "2026-12-18T18:45:09Z",
           "attempts": 0,
+          "fingerprint": "e740a4d9ce0d0d8f",
+          "media_sig": "85d47f6793494c49",
           "status": "ok"
         },
         "5": {
@@ -126,21 +196,29 @@
         "6": {
           "at": "2026-12-18T20:16:47Z",
           "attempts": 0,
+          "fingerprint": "a12d3af23f54574f",
+          "media_sig": "cfeae718b36e0d89",
           "status": "ok"
         },
         "7": {
           "at": "2026-12-18T20:17:47Z",
           "attempts": 0,
+          "fingerprint": "bfb80b52b05d20a1",
+          "media_sig": "1a6864820b67efaf",
           "status": "ok"
         },
         "8": {
           "at": "2026-12-18T20:19:52Z",
           "attempts": 0,
+          "fingerprint": "454d658cf3dc3fc9",
+          "media_sig": "97d170e1550eee4a",
           "status": "ok"
         },
         "9": {
           "at": "2026-12-18T20:20:00Z",
           "attempts": 0,
+          "fingerprint": "056ef3dd8d8663bd",
+          "media_sig": "bc17659ace528e88",
           "status": "ok"
         }
       }
