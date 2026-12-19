@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T16:24:17Z",
-      "last_seen_id": 44,
+      "last_seen_id": 53,
       "pin_sync": {
         "active_source_id": null,
         "source_last_seen_id": 38,
@@ -432,17 +432,43 @@
             66
           ],
           "bale_primary": 66,
-          "fingerprint": "ee3a8a0eccae3b09",
+          "edited_count": 1,
+          "fingerprint": "e95e7574cddcf36b",
           "kind": "photo",
           "media_sig": "e4eed92c9ced7724",
-          "rubika_attempts": 1,
+          "rubika_attempts": 2,
           "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
           "rubika_status": "failed",
           "status": "ok",
           "text_ids": []
         },
+        "45": {
+          "at": "2026-12-19T16:42:38Z",
+          "attempts": 0,
+          "bale_ids": [
+            71,
+            72
+          ],
+          "bale_primary": 71,
+          "fingerprint": "0fdf7a2015616e08",
+          "kind": "sticker",
+          "media_sig": "976fdae8f5771100",
+          "rubika_attempts": 1,
+          "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
+          "rubika_status": "failed",
+          "status": "ok",
+          "text_ids": [
+            72
+          ]
+        },
         "5": {
           "at": "2026-12-19T09:17:43Z",
+          "attempts": 0,
+          "reason": "service message",
+          "status": "skipped"
+        },
+        "53": {
+          "at": "2026-12-19T16:42:27Z",
           "attempts": 0,
           "reason": "service message",
           "status": "skipped"
