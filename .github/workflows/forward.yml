@@ -31,10 +31,10 @@ permissions:
 
 jobs:
   sync:
-    # ubuntu-slim = 1 vCPU: the lightest standard runner.  On a public repo all
-    # standard GitHub-hosted runners are free and unlimited, so this is about
-    # staying light, not about cost.  It is a container (no Docker-in-Docker)
-    # with a 15-minute hard limit, plenty for one sync (typically 25-40 s).
+    # ubuntu-slim = 1 vCPU / $0.002 per minute: 3x cheaper than ubuntu-latest on a
+    # private repository, so a 10-minute cadence stays inside the free allowance.
+    # It is a container (no Docker-in-Docker) with a 15-minute hard limit, which is
+    # plenty for one sync (typically 25-40 s).
     runs-on: ubuntu-slim
     timeout-minutes: 8   # ubuntu-slim's hard limit is 15; a sync takes ~40 s
     env:
@@ -68,10 +68,25 @@ jobs:
           EITAA_SOURCE: ${{ vars.EITAA_SOURCE }}
           SEND_LATEST: ${{ github.event.inputs.send_latest }}
         run: |
+          set -o pipefail
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            python3 -m eitaa2bale --config config.json --dry-run -v
+            python3 -m eitaa2bale --config config.json --dry-run -v 2>&1 | tee "$RUNNER_TEMP/forward.log"
           else
-            python3 -m eitaa2bale --config config.json -v
+            python3 -m eitaa2bale --config config.json -v 2>&1 | tee "$RUNNER_TEMP/forward.log"
+          fi
+
+      # A failed run's log lives behind a URL that is not always reachable; the
+      # last lines of the output are also published as annotations so the error
+      # can be read from the run's checks API (or the run page).
+      - name: Publish the failure reason as an annotation
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/forward.log" ]; then
+            tail -n 20 "$RUNNER_TEMP/forward.log" | while IFS= read -r line; do
+              echo "::error title=Eitaa2Bale forwarder::${line}"
+            done
+          else
+            echo "::error title=Eitaa2Bale forwarder::no log captured"
           fi
 
       - name: Eitaa account session is not set yet
