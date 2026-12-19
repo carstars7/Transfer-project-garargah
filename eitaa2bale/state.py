@@ -126,10 +126,28 @@ class State:
         self.mark(entry, post_id, "skipped", reason=reason)
 
     def set_baseline(self, entry: Dict[str, Any], newest_id: int) -> None:
-        entry["last_seen_id"] = max(int(entry.get("last_seen_id", 0)), newest_id)
-        entry["initialized"] = True
-        entry["initialized_at"] = _now()
-        self.dirty = True
+        """Set the channel baseline, writing only when it actually changes.
+
+        Sync runs frequently. Rewriting ``initialized_at`` on every idle run
+        creates a state commit each time and can leave queued dispatches with a
+        stale checkout. Keep the original initialization time and avoid marking
+        an unchanged baseline dirty.
+        """
+        current = int(entry.get("last_seen_id", 0) or 0)
+        target = max(current, int(newest_id))
+        changed = False
+        if entry.get("last_seen_id") != target:
+            entry["last_seen_id"] = target
+            changed = True
+        if not entry.get("initialized"):
+            entry["initialized"] = True
+            entry["initialized_at"] = _now()
+            changed = True
+        elif not entry.get("initialized_at"):
+            entry["initialized_at"] = _now()
+            changed = True
+        if changed:
+            self.dirty = True
 
     @staticmethod
     def _prune(entry: Dict[str, Any]) -> None:

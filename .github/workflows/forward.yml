@@ -48,7 +48,13 @@ jobs:
       EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
       EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
     steps:
+      # Dispatches can wait behind the sync concurrency lock. The event SHA is
+      # captured when cron-job.org dispatches, so checking it out later can load
+      # stale state and resend posts already delivered by the preceding run.
+      # Resolve the branch head when this job actually starts instead.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       # ubuntu-slim already ships Python 3.12 + pip + git (eitaa-cli needs >=3.11),
       # so setup-python is skipped to keep the single billable minute short.
