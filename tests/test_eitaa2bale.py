@@ -316,6 +316,18 @@ class SyncTests(unittest.TestCase):
             again = State.load(path)
             self.assertTrue(again.is_done(again.channel("demochan", "@testentegal"), 10))
 
+    def test_changing_rubika_destination_invalidates_old_rubika_message_ids(self):
+        state = State.load("unused.json")
+        entry = state.channel("demochan", "@testentegal", "rubika-old")
+        state.mark(entry, 10, "ok", bale_ids=[7], bale_primary=7)
+        record = entry["processed"]["10"]
+        record.update({"rubika_status": "ok", "rubika_ids": ["old-id"],
+                       "rubika_primary": "old-id", "rubika_fingerprint": "fp"})
+        state.channel("demochan", "@testentegal", "rubika-new")
+        self.assertNotIn("rubika_status", record)
+        self.assertNotIn("rubika_ids", record)
+        self.assertEqual(record["bale_primary"], 7)
+
 
 def make_page(ids, text="پیام تازه"):
     """Build a minimal Eitaa channel page whose posts have the given ids."""
@@ -405,9 +417,11 @@ class BaleClientTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_parse_channels_env(self):
-        pairs = _parse_channels_env("testentegal:@testentegal, other=@dst")
-        self.assertEqual([(p.eitaa, p.bale) for p in pairs],
-                         [("testentegal", "@testentegal"), ("other", "@dst")])
+        pairs = _parse_channels_env("testentegal:@testentegal, other=@dst, both:@b|r-chat")
+        self.assertEqual([(p.eitaa, p.bale, p.rubika) for p in pairs], [
+            ("testentegal", "@testentegal", ""), ("other", "@dst", ""),
+            ("both", "@b", "r-chat"),
+        ])
 
     def test_validate_requires_token(self):
         s = Settings(channels=[ChannelPair("a", "@b")], bale_token="")

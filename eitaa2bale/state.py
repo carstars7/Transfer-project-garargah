@@ -57,7 +57,7 @@ class State:
         return True
 
     # -- accessors -------------------------------------------------------
-    def channel(self, eitaa: str, bale: str) -> Dict[str, Any]:
+    def channel(self, eitaa: str, bale: str, rubika: str = "") -> Dict[str, Any]:
         channels = self.data.setdefault("channels", {})
         entry = channels.get(eitaa)
         if entry is None:
@@ -66,6 +66,23 @@ class State:
             self.dirty = True
         if entry.get("bale") != bale:
             entry["bale"] = bale
+            self.dirty = True
+        if rubika and entry.get("rubika") != rubika:
+            old_rubika = entry.get("rubika")
+            if old_rubika:
+                # Message ids are scoped to their destination chat. Never use
+                # an old channel's ids for replies, edits, or deletes after a
+                # configured Rubika destination changes.
+                rubika_fields = (
+                    "rubika_status", "rubika_attempts", "rubika_error", "rubika_ids",
+                    "rubika_primary", "rubika_text_ids", "rubika_kind",
+                    "rubika_fingerprint", "rubika_media_sig", "rubika_edited_count",
+                    "rubika_edit_error", "rubika_edit_note", "rubika_delete_error",
+                )
+                for record in (entry.get("processed") or {}).values():
+                    for key in rubika_fields:
+                        record.pop(key, None)
+            entry["rubika"] = rubika
             self.dirty = True
         entry.setdefault("last_seen_id", 0)
         entry.setdefault("processed", {})

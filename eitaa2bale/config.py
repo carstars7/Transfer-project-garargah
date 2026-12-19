@@ -1,8 +1,9 @@
 """Configuration loading.
 
 Settings come from (in order of priority): environment variables, a JSON
-config file (``config.json`` by default), and built-in defaults.  Only the Bale
-bot token is secret and must live in an environment variable / GitHub secret.
+config file (``config.json`` by default), and built-in defaults. Bot tokens
+are secrets and must live in environment variables / GitHub Secrets, never in
+``config.json``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,9 @@ from typing import List, Optional
 class ChannelPair:
     eitaa: str
     bale: str
+    # Optional second destination. Bale remains the primary destination so
+    # existing config files and state records keep working unchanged.
+    rubika: str = ""
 
 
 @dataclass
@@ -25,6 +29,8 @@ class Settings:
     channels: List[ChannelPair] = field(default_factory=list)
     bale_token: str = ""
     bale_api_base: str = "https://tapi.bale.ai"
+    rubika_token: str = ""
+    rubika_api_base: str = "https://botapi.rubika.ir"
     eitaa_base: str = "https://eitaa.com"
     # How the Eitaa channel is read:
     #   "account" -> through a signed-in Eitaa account session (default)
@@ -84,7 +90,12 @@ def _parse_channels_env(value: str) -> List[ChannelPair]:
             src, dst = chunk.split(">", 1)
         else:
             raise ValueError(f"CHANNELS entry must look like eitaa_user:@bale_channel (got {chunk!r})")
-        pairs.append(ChannelPair(src.strip().lstrip("@"), dst.strip()))
+        destination = dst.strip()
+        if "|" in destination:
+            bale, rubika = destination.split("|", 1)
+        else:
+            bale, rubika = destination, ""
+        pairs.append(ChannelPair(src.strip().lstrip("@"), bale.strip(), rubika.strip()))
     return pairs
 
 
@@ -102,7 +113,11 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
         raw = json.loads(path.read_text(encoding="utf-8"))
 
     channels = [
-        ChannelPair(eitaa=str(item["eitaa"]).lstrip("@"), bale=str(item["bale"]))
+        ChannelPair(
+            eitaa=str(item["eitaa"]).lstrip("@"),
+            bale=str(item["bale"]),
+            rubika=str(item.get("rubika") or "").strip(),
+        )
         for item in raw.get("channels", [])
     ]
     if os.environ.get("CHANNELS"):
@@ -115,6 +130,10 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
         channels=channels,
         bale_token=os.environ.get("BALE_BOT_TOKEN", ""),
         bale_api_base=os.environ.get("BALE_API_BASE", raw.get("bale_api_base", "https://tapi.bale.ai")),
+        rubika_token=os.environ.get("RUBIKA_BOT_TOKEN", ""),
+        rubika_api_base=(os.environ.get("RUBIKA_API_BASE")
+                         or raw.get("rubika_api_base")
+                         or "https://botapi.rubika.ir"),
         eitaa_base=os.environ.get("EITAA_BASE", raw.get("eitaa_base", "https://eitaa.com")),
         eitaa_source=(os.environ.get("EITAA_SOURCE") or raw.get("eitaa_source") or "account"),
         eitaa_account_session=os.environ.get(

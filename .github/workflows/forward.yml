@@ -1,4 +1,4 @@
-name: Eitaa → Bale forwarder
+name: Eitaa → Bale + Rubika forwarder
 
 # Triggered by the external free scheduler cron-job.org through the GitHub API:
 #   POST /repos/<owner>/<repo>/actions/workflows/forward.yml/dispatches
@@ -16,7 +16,12 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Dry run (do not send anything to Bale)'
+        description: 'Dry run (do not send anything to any destination)'
+        type: boolean
+        required: false
+        default: false
+      discover_rubika_chats:
+        description: 'Only query Rubika updates and print chat IDs (does not forward anything)'
         type: boolean
         required: false
         default: false
@@ -49,7 +54,7 @@ jobs:
         run: python3 --version
 
       - name: Install the Eitaa client library (account reader)
-        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON != '' }}
         run: |
           for attempt in 1 2 3; do
             if python3 -m pip install --quiet --disable-pip-version-check \
@@ -61,10 +66,68 @@ jobs:
           done
           exit 1
 
-      - name: Forward new Eitaa posts to Bale
-        if: ${{ vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '' }}
+      - name: Discover Rubika channel chat IDs without forwarding
+        if: ${{ github.event.inputs.discover_rubika_chats == 'true' }}
+        env:
+          RUBIKA_BOT_TOKEN: ${{ secrets.RUBIKA_BOT_TOKEN }}
+          RUBIKA_API_BASE: ${{ vars.RUBIKA_API_BASE }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from eitaa2bale.rubika import RubikaClient, RubikaError
+
+          token = os.environ.get("RUBIKA_BOT_TOKEN", "")
+          if not token:
+              print("RUBIKA_BOT_TOKEN secret is missing")
+              raise SystemExit(1)
+
+          client = RubikaClient(
+              token,
+              api_base=os.environ.get("RUBIKA_API_BASE") or "https://botapi.rubika.ir",
+              timeout=30,
+          )
+          try:
+              updates = client.get_updates()
+          except RubikaError as exc:
+              print(f"Rubika getUpdates failed: {exc}")
+              raise SystemExit(1)
+
+          found = {}
+
+          def collect(value):
+              if isinstance(value, dict):
+                  chat_id = value.get("chat_id")
+                  label = value.get("title") or value.get("chat_title") or value.get("username") or ""
+                  if chat_id not in (None, ""):
+                      found[str(chat_id)] = str(label)
+                  chat = value.get("chat")
+                  if isinstance(chat, dict):
+                      nested_id = chat.get("chat_id") or chat.get("id")
+                      nested_label = chat.get("title") or chat.get("username") or label
+                      if nested_id not in (None, ""):
+                          found[str(nested_id)] = str(nested_label)
+                  for child in value.values():
+                      collect(child)
+              elif isinstance(value, list):
+                  for child in value:
+                      collect(child)
+
+          collect(updates)
+          if not found:
+              print("No chat IDs found in pending Rubika updates. Post a test message in the channel, then run this diagnostic again.")
+              raise SystemExit(0)
+
+          print("Rubika chat IDs found (message contents and bot token are not printed):")
+          for chat_id, label in sorted(found.items()):
+              print(f"chat_id={chat_id}" + (f" | {label}" if label else ""))
+          PY
+
+      - name: Forward new Eitaa posts to configured destinations
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && (vars.EITAA_SOURCE == 'page' || env.EITAA_SESSION_JSON != '') }}
         env:
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          RUBIKA_BOT_TOKEN: ${{ secrets.RUBIKA_BOT_TOKEN }}
+          RUBIKA_API_BASE: ${{ vars.RUBIKA_API_BASE }}
           EITAA_SOURCE: ${{ vars.EITAA_SOURCE }}
           SEND_LATEST: ${{ github.event.inputs.send_latest }}
         run: |
@@ -79,7 +142,7 @@ jobs:
       # last lines of the output are also published as annotations so the error
       # can be read from the run's checks API (or the run page).
       - name: Publish the failure reason as an annotation
-        if: failure()
+        if: ${{ failure() && github.event.inputs.discover_rubika_chats != 'true' }}
         run: |
           LOG="$RUNNER_TEMP/forward.log"
           if [ ! -f "$LOG" ]; then
@@ -96,12 +159,12 @@ jobs:
           done
 
       - name: Eitaa account session is not set yet
-        if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
+        if: ${{ github.event.inputs.discover_rubika_chats != 'true' && vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
         run: |
           echo "::warning title=Eitaa account session missing::EITAA_SESSION_JSON secret is not set, so nothing was forwarded. Run the 'Eitaa account login (one-time OTP)' workflow once and save the printed JSON as the EITAA_SESSION_JSON secret (README, section 4-2)."
 
       - name: Save state
-        if: always()
+        if: ${{ always() && github.event.inputs.discover_rubika_chats != 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

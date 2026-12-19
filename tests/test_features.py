@@ -16,8 +16,9 @@ from unittest import mock
 
 from eitaa2bale.bale import BaleClient, BaleError, MAX_ALBUM_CAPTION_CHARS
 from eitaa2bale.config import ChannelPair, Settings, load_settings
-from eitaa2bale.eitaa import Post, parse_channel_page
+from eitaa2bale.eitaa import MediaItem, Post, parse_channel_page
 from eitaa2bale.eitaa_account import post_from_tl_message, render_tl_text
+from eitaa2bale.rubika import RubikaError
 from eitaa2bale.state import State
 from eitaa2bale.sync import Syncer, poll_text
 
@@ -133,6 +134,56 @@ class FakeBale:
 
     def delete_message(self, chat_id, message_id):
         self.deletes.append((chat_id, message_id))
+        return True
+
+
+class FakeRubika:
+    """Rubika Bot API stand-in; ids are strings, matching the real API."""
+
+    def __init__(self):
+        self.sent = []
+        self.edits = []
+        self.deletes = []
+        self.fail = False
+        self.fail_delete = False
+        self._next_id = 0
+
+    def _new_id(self):
+        self._next_id += 1
+        return f"R{self._next_id}"
+
+    def _send(self, method, data):
+        self.sent.append((method, data))
+        if self.fail:
+            raise RubikaError("Rubika temporarily unavailable")
+        return {"message_id": self._new_id()}
+
+    def send_message(self, chat_id, text, **extra):
+        return self._send("sendMessage", {"chat_id": chat_id, "text": text, **extra})
+
+    def send_file(self, chat_id, data, filename, file_type, text=None, reply_to_message_id=None):
+        fields = {"chat_id": chat_id, "filename": filename, "file_type": file_type,
+                  "len": len(data), "text": text, "reply_to_message_id": reply_to_message_id}
+        return self._send("sendFile", fields)
+
+    def send_location(self, chat_id, latitude, longitude, **extra):
+        return self._send("sendLocation", {"chat_id": chat_id, "latitude": latitude,
+                                            "longitude": longitude, **extra})
+
+    def send_contact(self, chat_id, first_name, phone_number, last_name=None, **extra):
+        return self._send("sendContact", {"chat_id": chat_id, "first_name": first_name,
+                                           "phone_number": phone_number, "last_name": last_name,
+                                           **extra})
+
+    def edit_message_text(self, chat_id, message_id, text):
+        self.edits.append(("editMessageText", {"chat_id": chat_id, "message_id": message_id,
+                                                "text": text}))
+        return {"message_id": message_id}
+
+    def delete_message(self, chat_id, message_id):
+        self.deletes.append((chat_id, message_id))
+        if self.fail_delete:
+            raise RubikaError("Rubika delete temporarily unavailable")
         return True
 
 
@@ -452,6 +503,279 @@ class DeliveryRoutingTests(unittest.TestCase):
         self.assertEqual(bale.sent[0][1]["reply_to_message_id"], 42)
 
 
+class RubikaDeliveryTests(unittest.TestCase):
+    def _setup(self, tmp, post):
+        syncer, state, bale, eitaa = make_syncer(tmp, [post])
+        syncer.rubika = FakeRubika()
+        pair = ChannelPair("testentegal", "@testentegal", "rubika-destination")
+        return syncer, state, bale, eitaa, pair, syncer.rubika
+
+    def test_text_is_sent_and_rubika_string_message_id_is_saved(self):
+        post = Post("testentegal", 1, text="*سلام* [وب](https://example.com)")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 0)
+            self.assertTrue(syncer._deliver(pair, entry, post, force=True))
+        record = entry["processed"]["1"]
+        self.assertEqual(rubika.sent[0][0], "sendMessage")
+        self.assertEqual(rubika.sent[0][1]["text"], "سلام وب (https://example.com)")
+        self.assertEqual(record["rubika_status"], "ok")
+        self.assertEqual(record["rubika_primary"], "R1")
+        self.assertEqual(record["rubika_ids"], ["R1"])
+
+    def test_reply_is_attached_on_both_destinations_when_parent_was_sent(self):
+        post = post_from_tl_message(
+            tl_message(2, "پاسخ", reply_to={"reply_to_msg_id": 1}), "testentegal"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 1, processed={
+                "1": {"status": "ok", "attempts": 0, "bale_ids": [42], "bale_primary": 42,
+                      "rubika_status": "ok", "rubika_ids": ["parent-42"],
+                      "rubika_primary": "parent-42"}
+            })
+            syncer._deliver(pair, entry, post, force=True)
+        self.assertEqual(bale.sent[0][1]["reply_to_message_id"], 42)
+        self.assertEqual(rubika.sent[0][1]["reply_to_message_id"], "parent-42")
+
+    def test_reply_to_skipped_or_unforwarded_post_is_not_mapped(self):
+        post = post_from_tl_message(
+            tl_message(2, "پاسخ", reply_to={"reply_to_msg_id": 1}), "testentegal"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 1, processed={
+                "1": {"status": "skipped", "attempts": 0, "bale_ids": [42],
+                      "bale_primary": 42, "rubika_status": "skipped",
+                      "rubika_ids": ["stale-id"], "rubika_primary": "stale-id"}
+            })
+            syncer._deliver(pair, entry, post, force=True)
+        self.assertNotIn("reply_to_message_id", bale.sent[0][1])
+        self.assertNotIn("reply_to_message_id", rubika.sent[0][1])
+
+    def test_photo_uses_rubika_image_upload(self):
+        post = Post("testentegal", 1, text="عکس", media=[
+            MediaItem(kind="photo", data=b"image", filename="photo.jpg", mime="image/jpeg")
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 0)
+            syncer._deliver(pair, entry, post, force=True)
+        self.assertEqual(rubika.sent[0][0], "sendFile")
+        self.assertEqual(rubika.sent[0][1]["file_type"], "Image")
+        self.assertEqual(rubika.sent[0][1]["text"], "عکس")
+
+    def test_undownloadable_rubika_media_gets_a_text_fallback(self):
+        post = Post("testentegal", 1, text="توضیح", media=[
+            MediaItem("photo", filename="missing.jpg", downloadable=False)
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 0)
+            syncer._deliver(pair, entry, post, force=True)
+        self.assertEqual([method for method, _ in rubika.sent], ["sendMessage", "sendMessage"])
+        self.assertEqual(rubika.sent[0][1]["text"], "توضیح")
+        self.assertIn("missing.jpg", rubika.sent[1][1]["text"])
+
+    def test_location_contact_and_poll_are_preserved_for_rubika(self):
+        post = Post("testentegal", 1, media=[
+            MediaItem("location", latitude=35.7, longitude=51.4, title="پارک"),
+            MediaItem("contact", phone="TEST-000", first_name="تست"),
+            MediaItem("poll", poll={"question": "انتخاب؟", "options": ["اول", "دوم"]}),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            entry = processed_entry(state, 0)
+            syncer._deliver(pair, entry, post, force=True)
+        self.assertEqual([method for method, _ in rubika.sent],
+                         ["sendLocation", "sendContact", "sendMessage"])
+        self.assertEqual(rubika.sent[0][1]["latitude"], 35.7)
+        self.assertEqual(rubika.sent[1][1]["phone_number"], "TEST-000")
+        self.assertIn("انتخاب؟", rubika.sent[2][1]["text"])
+        self.assertIn("اول", rubika.sent[2][1]["text"])
+
+    def test_album_members_are_sent_as_separate_rubika_files(self):
+        posts = [
+            Post("testentegal", 10, text="کپشن", grouped_id=9, media=[
+                MediaItem("photo", data=b"one", filename="one.jpg")
+            ]),
+            Post("testentegal", 11, grouped_id=9, media=[
+                MediaItem("video", data=b"two", filename="two.mp4", mime="video/mp4")
+            ]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa = make_syncer(tmp, posts)
+            syncer.rubika = FakeRubika()
+            pair = ChannelPair("testentegal", "@testentegal", "rubika-destination")
+            entry = processed_entry(state, 9, processed={
+                "9": {"status": "ok", "attempts": 0, "bale_ids": [90], "bale_primary": 90}
+            })
+            syncer._deliver_group(pair, entry, posts)
+        self.assertEqual([method for method, _ in syncer.rubika.sent], ["sendFile", "sendFile"])
+        self.assertEqual([call[1]["file_type"] for call in syncer.rubika.sent], ["Image", "Video"])
+
+    def test_rubika_media_caption_edit_replaces_the_file_message(self):
+        old = Post("testentegal", 5, text="کپشن اول", media=[
+            MediaItem("photo", data=b"same", filename="photo.jpg")
+        ])
+        new = Post("testentegal", 5, text="کپشن دوم", media=[
+            MediaItem("photo", data=b"same", filename="photo.jpg")
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, old)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            syncer.run()
+            old_id = state.channel(pair.eitaa, pair.bale, pair.rubika)["processed"]["5"]["rubika_primary"]
+            eitaa.posts = [new]
+            syncer.run()
+        self.assertIn((pair.rubika, old_id), rubika.deletes)
+        self.assertEqual([method for method, _ in rubika.sent], ["sendFile", "sendFile"])
+        self.assertEqual(state.channel(pair.eitaa, pair.bale, pair.rubika)
+                         ["processed"]["5"]["rubika_status"], "ok")
+
+    def test_rubika_failure_retries_without_resending_successful_bale_post(self):
+        post = Post("testentegal", 1, text="سلام")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            rubika.fail = True
+            syncer.run()
+            record = state.channel(pair.eitaa, pair.bale, pair.rubika)["processed"]["1"]
+            self.assertEqual(record["status"], "ok")
+            self.assertEqual(record["rubika_status"], "failed")
+            rubika.fail = False
+            syncer.run()
+        self.assertEqual(len(bale.sent), 1)
+        self.assertEqual(state.channel(pair.eitaa, pair.bale, pair.rubika)
+                         ["processed"]["1"]["rubika_status"], "ok")
+        self.assertEqual(syncer.stats["rubika_sent"], 1)
+
+    def test_missing_rubika_token_does_not_block_bale_delivery(self):
+        post = Post("testentegal", 1, text="فقط بله")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa = make_syncer(tmp, [post], initial_sync="all")
+            pair = ChannelPair("testentegal", "@testentegal", "rubika-destination")
+            syncer.settings.channels = [pair]
+            syncer.run()
+            record = state.channel(pair.eitaa, pair.bale, pair.rubika)["processed"]["1"]
+        self.assertEqual([method for method, _ in bale.sent], ["sendMessage"])
+        self.assertNotIn("rubika_status", record)
+        self.assertEqual(syncer.stats["failed"], 0)
+
+    def test_missing_rubika_token_does_not_fail_album_forwarding(self):
+        posts = [
+            Post("testentegal", 1, grouped_id=7, media=[
+                MediaItem("photo", data=b"one", filename="one.jpg")
+            ]),
+            Post("testentegal", 2, grouped_id=7, media=[
+                MediaItem("photo", data=b"two", filename="two.jpg")
+            ]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa = make_syncer(tmp, posts, initial_sync="all")
+            pair = ChannelPair("testentegal", "@testentegal", "rubika-destination")
+            syncer.settings.channels = [pair]
+            syncer.run()
+            entry = state.channel(pair.eitaa, pair.bale, pair.rubika)
+        self.assertEqual([method for method, _ in bale.sent], ["sendMediaGroup"])
+        self.assertEqual(syncer.stats["rubika_failed"], 0)
+        self.assertNotIn("rubika_status", entry["processed"]["1"])
+
+    def test_rubika_delivery_succeeds_when_bale_send_fails(self):
+        post = Post("testentegal", 1, text="سلام")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, post)
+            bale.fail_methods.add("sendMessage")
+            entry = processed_entry(state, 0)
+            self.assertFalse(syncer._deliver(pair, entry, post, force=True))
+        record = entry["processed"]["1"]
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["rubika_status"], "ok")
+        self.assertEqual([method for method, _ in rubika.sent], ["sendMessage"])
+
+    def test_rubika_edit_propagates_while_bale_retry_is_still_failing(self):
+        old = Post("testentegal", 5, text="نسخه اول")
+        new = Post("testentegal", 5, text="نسخه تازه")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, old)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            bale.fail_methods.add("sendMessage")
+            syncer.run()
+            record = state.channel(pair.eitaa, pair.bale, pair.rubika)["processed"]["5"]
+            self.assertEqual(record["status"], "failed")
+            self.assertEqual(record["rubika_status"], "ok")
+            eitaa.posts = [new]
+            syncer.run()
+        self.assertEqual([method for method, _ in rubika.sent], ["sendMessage"])
+        self.assertEqual(rubika.edits[-1][1]["text"], "نسخه تازه")
+
+    def test_text_edit_is_propagated_to_rubika(self):
+        old = Post("testentegal", 5, text="قدیم")
+        new = Post("testentegal", 5, text="جدید")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, old)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            syncer.run()
+            eitaa.posts = [new]
+            syncer.run()
+        self.assertEqual(rubika.edits[0][0], "editMessageText")
+        self.assertEqual(rubika.edits[0][1]["text"], "جدید")
+
+    def test_deleted_eitaa_post_is_removed_from_rubika(self):
+        keep = Post("testentegal", 5, text="می‌ماند")
+        gone = Post("testentegal", 6, text="حذف")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, keep)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            eitaa.posts = [keep, gone]
+            eitaa.last_fetch_coverage = 5
+            syncer.run()
+            entry = state.channel(pair.eitaa, pair.bale, pair.rubika)
+            gone_rubika_id = entry["processed"]["6"]["rubika_primary"]
+            rubika.deletes.clear()
+            bale.deletes.clear()
+            eitaa.posts = [keep]
+            eitaa.last_fetch_coverage = 5
+            eitaa.existing_ids = lambda _channel, _ids: set()
+            syncer.run()
+        self.assertIn((pair.rubika, gone_rubika_id), rubika.deletes)
+        self.assertEqual(entry["processed"]["6"]["rubika_status"], "deleted")
+        self.assertEqual(entry["processed"]["6"]["status"], "deleted")
+
+    def test_failed_rubika_delete_retries_without_redeleting_bale(self):
+        keep = Post("testentegal", 5, text="می‌ماند")
+        gone = Post("testentegal", 6, text="حذف")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa, pair, rubika = self._setup(tmp, keep)
+            syncer.settings.channels = [pair]
+            syncer.settings.initial_sync = "all"
+            eitaa.posts = [keep, gone]
+            eitaa.last_fetch_coverage = 5
+            syncer.run()
+            entry = state.channel(pair.eitaa, pair.bale, pair.rubika)
+            gone_rubika_id = entry["processed"]["6"]["rubika_primary"]
+
+            rubika.fail_delete = True
+            eitaa.posts = [keep]
+            eitaa.last_fetch_coverage = 5
+            eitaa.existing_ids = lambda _channel, _ids: set()
+            syncer.run()
+            self.assertEqual(entry["processed"]["6"]["rubika_status"], "delete_failed")
+
+            rubika.fail_delete = False
+            rubika.deletes.clear()
+            bale.deletes.clear()
+            syncer.run()
+        self.assertIn((pair.rubika, gone_rubika_id), rubika.deletes)
+        self.assertEqual(bale.deletes, [])
+        self.assertEqual(entry["processed"]["6"]["rubika_status"], "deleted")
+
+
 # --------------------------------------------------------------------------
 # 4) Albums
 # --------------------------------------------------------------------------
@@ -487,6 +811,17 @@ class AlbumTests(unittest.TestCase):
             self.assertEqual(entry["processed"][str(post_id)]["kind"], "album")
         ids = {entry["processed"][str(i)]["bale_primary"] for i in (10, 11, 12)}
         self.assertEqual(len(ids), 3)
+
+    def test_reply_on_any_album_member_is_attached_to_the_album(self):
+        posts = self._album_posts()
+        posts[1].reply_to = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa = make_syncer(tmp, posts)
+            entry = processed_entry(state, 1, processed={
+                "1": {"status": "ok", "attempts": 0, "bale_ids": [77], "bale_primary": 77}
+            })
+            syncer._deliver_group(ChannelPair("testentegal", "@testentegal"), entry, posts)
+        self.assertEqual(bale.sent[0][1]["reply_to_message_id"], 77)
 
     def test_long_album_caption_is_trimmed_and_follows_as_message(self):
         posts = self._album_posts()
@@ -756,6 +1091,15 @@ class DeleteTests(unittest.TestCase):
             stop = syncer._stop_at_id(entry)
         self.assertEqual(stop, 40)
 
+    def test_failed_rubika_delivery_extends_history_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, bale, eitaa = make_syncer(tmp, [], edit_window=5)
+            entry = processed_entry(state, 100, processed={
+                "40": {"status": "ok", "attempts": 0, "rubika_status": "failed",
+                       "rubika_attempts": 1},
+            })
+            self.assertEqual(syncer._stop_at_id(entry), 39)
+
     def test_edit_window_zero_without_propagation(self):
         with tempfile.TemporaryDirectory() as tmp:
             syncer, state, bale, eitaa = make_syncer(tmp, [], propagate_edits=False,
@@ -977,12 +1321,20 @@ class ConfigFeatureTests(unittest.TestCase):
     def test_env_overrides(self):
         with mock.patch.dict(os.environ, {
             "PROPAGATE_EDITS": "0", "PROPAGATE_DELETES": "false", "EDIT_WINDOW": "7",
-            "BALE_BOT_TOKEN": "t",
+            "BALE_BOT_TOKEN": "t", "RUBIKA_BOT_TOKEN": "rt",
         }):
             settings = load_settings("does-not-exist.json")
         self.assertFalse(settings.propagate_edits)
         self.assertFalse(settings.propagate_deletes)
         self.assertEqual(settings.edit_window, 7)
+        self.assertEqual(settings.rubika_token, "rt")
+
+    def test_missing_optional_rubika_secret_does_not_block_bale(self):
+        settings = Settings(
+            channels=[ChannelPair("a", "@b", "rubika-chat")],
+            bale_token="bale-token",
+        )
+        settings.validate()
 
 
 if __name__ == "__main__":
