@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T16:24:17Z",
-      "last_seen_id": 43,
+      "last_seen_id": 44,
       "pin_sync": {
         "active_source_id": null,
         "source_last_seen_id": 38,
@@ -424,6 +424,22 @@
           "text_ids": [
             64
           ]
+        },
+        "44": {
+          "at": "2026-12-19T16:29:48Z",
+          "attempts": 0,
+          "bale_ids": [
+            66
+          ],
+          "bale_primary": 66,
+          "fingerprint": "ee3a8a0eccae3b09",
+          "kind": "photo",
+          "media_sig": "e4eed92c9ced7724",
+          "rubika_attempts": 1,
+          "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
+          "rubika_status": "failed",
+          "status": "ok",
+          "text_ids": []
         },
         "5": {
           "at": "2026-12-19T09:17:43Z",
