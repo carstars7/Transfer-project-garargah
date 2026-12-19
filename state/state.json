@@ -3,7 +3,7 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-19T09:52:38Z",
+      "initialized_at": "2026-12-19T09:53:49Z",
       "last_seen_id": 31,
       "processed": {
         "1": {
@@ -181,7 +181,7 @@
           "status": "ok"
         },
         "30": {
-          "at": "2026-12-19T09:45:51Z",
+          "at": "2026-12-19T09:53:49Z",
           "attempts": 0,
           "bale_ids": [
             42
@@ -190,7 +190,7 @@
           "fingerprint": "0a96e9dd1b7d1528",
           "kind": "photo",
           "media_sig": "c7e249238c716e4a",
-          "status": "ok",
+          "status": "deleted",
           "text_ids": []
         },
         "31": {
