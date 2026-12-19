@@ -1,4 +1,4 @@
-name: tmp probe resolve
+name: tmp probe refresh
 
 on:
   workflow_dispatch:
@@ -19,35 +19,48 @@ jobs:
         run: python3 -m pip install --quiet --disable-pip-version-check "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
       - name: Probe
         run: |
-          python3 - <<'PY' 2>&1 | tail -n 60
-          import asyncio, json, os, sys
+          python3 - <<'PY' 2>&1 | grep -a "::warning title=probe::" || true
+          import asyncio, sys
           sys.path.insert(0, ".")
           from eitaa2bale.eitaa_account import AccountEitaaClient
+
+          def note(msg):
+              print("::warning title=probe::" + str(msg)[:900])
 
           async def main():
               c = AccountEitaaClient(profile="eitaa2bale", timeout=40)
               cli = await c._create_client()
-              print("::warning title=probe::client ok")
-              for method, params in [
-                  ("contacts.resolveUsername", {"username": "testentegal"}),
-                  ("contacts.search", {"q": "testentegal", "limit": 10}),
-              ]:
-                  try:
-                      raw = await cli.invoke(method, params)
-                      print("::warning title=probe::" + method + " OK " + repr(raw)[:900])
-                  except Exception as exc:
-                      print("::warning title=probe::" + method + " ERR " + type(exc).__name__ + " " + str(exc)[:400])
+              codec = cli.codec
+              settings = cli.settings
+              app_info = settings.web_profile.app_info(build_version=settings.build_version, app_version=settings.app_version)
+              inner = codec.encode_method("eitaaRefreshToken", {"app_info": app_info})
+              outer = codec.encode_method("eitaaObject", {
+                  "token": cli.profile.token, "imei": cli.profile.imei,
+                  "packed_data": inner, "layer": settings.layer, "flags": settings.flags,
+              })
               try:
-                  r = await cli.dialogs.list(limit=30)
-                  print("::warning title=probe::DIALOGS " + json.dumps(r)[:700])
-              except Exception as exc:
-                  print("::warning title=probe::ERR dialogs " + type(exc).__name__ + " " + str(exc)[:300])
+                  raw = await cli.transport.post(outer)
+                  note("refresh raw len=%d hex=%s" % (len(raw), raw[:120].hex()))
+                  try:
+                      val = codec.decode_response("eitaaRefreshToken", raw)
+                      note("refresh decoded: %r" % (val,))
+                  except Exception as e:
+                      note("refresh decode err %s: %s" % (type(e).__name__, e))
+                      try:
+                          note("refresh any: %r" % (codec.decode_any(raw),))
+                      except Exception as e2:
+                          note("any err %s: %s" % (type(e2).__name__, e2))
+              except Exception as e:
+                  note("refresh post err %s: %s" % (type(e).__name__, e))
+              # also: hello / self check with expired token
+              try:
+                  me = await cli.invoke("users.getSelf", {})
+                  note("getSelf: %r" % (me,))
+              except Exception as e:
+                  note("getSelf err %s: %s" % (type(e).__name__, e))
               try:
                   await cli.close()
               except Exception:
                   pass
           asyncio.run(main())
           PY
-      - name: Publish probe output as annotation
-        if: always()
-        run: echo probe-done
