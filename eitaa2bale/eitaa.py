@@ -36,14 +36,28 @@ DEFAULT_BASE = "https://eitaa.com"
 
 @dataclass
 class MediaItem:
-    kind: str  # "photo" | "video" | "sticker" | "document"
+    # photo | video | animation | audio | voice | sticker | document |
+    # location | contact | poll
+    kind: str
     url: Optional[str] = None           # absolute download URL when known
     data: Optional[bytes] = None        # inline bytes (stickers)
     filename: str = ""                  # suggestion for upload
-    title: str = ""                     # document title
-    duration: Optional[int] = None      # seconds (videos)
+    title: str = ""                     # document title / audio title
+    duration: Optional[int] = None      # seconds (videos/audio/voice)
     thumb_url: Optional[str] = None     # preview picture when available
     downloadable: bool = False          # whether ``url``/``data``/``ref`` can be fetched
+    mime: str = ""                      # content type when the source knows it
+    width: Optional[int] = None
+    height: Optional[int] = None
+    performer: str = ""                 # audio performer
+    round_video: bool = False           # Eitaa "video note" (circle video)
+    # Special payloads (location / contact / poll)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    phone: str = ""
+    first_name: str = ""
+    last_name: str = ""
+    poll: Optional[dict] = None         # {"question": str, "options": [str, ...]}
     # Opaque handles used by readers that download through an API instead of
     # HTTP (the signed-in account reader stores an upload.getFile location
     # here).  Page-scraped media never sets them.
@@ -64,6 +78,9 @@ class Post:
     is_service: bool = False
     media: List[MediaItem] = field(default_factory=list)
     unsupported: List[str] = field(default_factory=list)  # human labels for unknown media
+    edit_date: int = 0                  # unix time of the last edit (0 = never edited)
+    grouped_id: Optional[int] = None    # album id
+    album_ids: List[int] = field(default_factory=list)  # every post id in the album
 
 
 # --------------------------------------------------------------------------
@@ -99,6 +116,10 @@ class EitaaClient:
     def __init__(self, base_url: str = DEFAULT_BASE, timeout: int = 40) -> None:
         self.base_url = base_url.rstrip("/") + "/"
         self.timeout = timeout
+        # Lowest post id the last ``fetch_latest`` call guarantees to cover:
+        # every existing post with an id >= this floor was returned, so a
+        # missing post in that range was deleted from the Eitaa channel.
+        self.last_fetch_coverage: Optional[int] = None
 
     # -- page fetching ---------------------------------------------------
     def channel_url(self, channel: str, before: Optional[int] = None) -> str:
@@ -128,6 +149,7 @@ class EitaaClient:
         pages: List[List[Post]] = []
         seen: set[int] = set()
         before: Optional[int] = None
+        floor: Optional[int] = None
         for _ in range(max(1, limit_pages)):
             html = self.fetch_channel_html(channel, before=before)
             posts = parse_channel_page(html, channel, base_url=self.base_url)
@@ -140,6 +162,7 @@ class EitaaClient:
                 seen.add(p.id)
             pages.append(fresh)
             oldest = min(p.id for p in posts)
+            floor = oldest
             if stop_at_id is not None and oldest <= stop_at_id:
                 break
             if before is not None and oldest >= before:
@@ -148,6 +171,7 @@ class EitaaClient:
             if oldest <= 1:
                 break
             time.sleep(0.3)  # be polite to eitaa.com
+        self.last_fetch_coverage = floor
         all_posts = [p for page in pages for p in page]
         all_posts.sort(key=lambda p: p.id)
         return all_posts
@@ -213,28 +237,47 @@ def _parse_duration(text: str) -> Optional[int]:
     return int(match.group(1)) * 60 + int(match.group(2))  # m:ss
 
 
+# Bale renders a small subset of Telegram's legacy Markdown: ``*bold*``,
+# ``_italic_`` and ``[label](url)`` (docs.bale.ai, "قالب‌بندی متن").  Entities
+# Bale has no syntax for (underline, strike, code, pre, spoiler, quote) keep
+# their text without markers, so nothing is ever lost or mangled.
+BALE_BOLD = ("*", "*")
+BALE_ITALIC = ("_", "_")
+
+
 def escape_markdown(text: str) -> str:
-    """Escape the few characters that would otherwise start Bale Markdown."""
+    """Escape the characters that would otherwise start Bale Markdown."""
     out: List[str] = []
     for ch in text or "":
-        if ch in ("\\", "*", "_", "`"):
+        if ch in ("\\", "*", "_", "`", "["):
             out.append("\\" + ch)
         else:
             out.append(ch)
     return "".join(out)
 
 
+_HTML_WRAP = {
+    "b": BALE_BOLD,
+    "strong": BALE_BOLD,
+    "i": BALE_ITALIC,
+    "em": BALE_ITALIC,
+}
+
+
 def render_text(node: Optional[Node], base_url: str) -> str:
     """Convert an Eitaa text bubble's HTML into Bale-ready Markdown text.
 
     Plain text runs are escaped so stray ``*``/``_`` cannot break formatting,
-    while ``<a href=…>`` becomes a real ``[label](url)`` Markdown link.
+    ``<b>``/``<i>`` become Bale bold/italic and ``<a href=…>`` becomes a real
+    ``[label](url)`` Markdown link.  Tags Bale cannot express (``<u>``,
+    ``<s>``, ``<code>``, ``<pre>``, ``<blockquote>``, spoilers) are unwrapped
+    so their text survives verbatim.
     """
     if node is None:
         return ""
-    out: List[str] = []
 
-    def walk(current: Node) -> None:
+    def walk(current: Node) -> str:
+        out: List[str] = []
         for child in current.children:
             if child.tag is None:
                 out.append(escape_markdown(child.text))
@@ -255,10 +298,15 @@ def render_text(node: Optional[Node], base_url: str) -> str:
                 else:
                     out.append(f"[{label}]({href.replace(')', '%29')})")
                 continue
-            walk(child)
+            inner = walk(child)
+            wrap = _HTML_WRAP.get(child.tag)
+            if wrap and inner.strip():
+                out.append(f"{wrap[0]}{inner.strip()}{wrap[1]}")
+            else:
+                out.append(inner)
+        return "".join(out)
 
-    walk(node)
-    text = "".join(out).replace("\u200f", "").replace("\u200e", "")
+    text = walk(node).replace("\u200f", "").replace("\u200e", "")
     # collapse the 3+ blank lines Eitaa markup tends to create, keep paragraphs
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)

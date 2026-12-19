@@ -125,21 +125,24 @@ def _utf16_to_index(positions: List[int], offset: int) -> int:
     return len(positions) - 1
 
 
+# Bale's message formatting (docs.bale.ai, "قالب‌بندی متن") only understands
+# ``*bold*``, ``_italic_`` and ``[label](url)``.  Every other Eitaa/TL entity
+# (underline, strike, code, pre, spoiler, blockquote, mention, hashtag, …) is
+# rendered as plain text: its characters are kept (escaped) but no marker is
+# added, because Bale would print an unsupported marker literally.
 _WRAP = {
-    "messageEntityBold": ("**", "**"),
-    "messageEntityItalic": ("__", "__"),
-    "messageEntityCode": ("`", "`"),
-    "messageEntityStrike": ("~~", "~~"),
-    "messageEntityUnderline": ("__", "__"),
+    "messageEntityBold": ("*", "*"),
+    "messageEntityItalic": ("_", "_"),
 }
-
 
 def render_tl_text(text: str, entities: Optional[List[Dict[str, Any]]] = None) -> str:
     """Turn a TL message text + entities into Bale-ready Markdown.
 
-    Plain runs are escaped (so stray ``*``/``_`` do not break formatting) and
+    Plain runs are escaped (so stray ``*``/``_`` do not break formatting),
+    ``messageEntityBold``/``messageEntityItalic`` become ``*…*``/``_…_`` and
     ``messageEntityTextUrl`` becomes a real ``[label](url)`` link, mirroring
-    what the public-page reader produces from HTML.
+    what the public-page reader produces from HTML.  Entities Bale has no
+    syntax for are dropped so the text itself always survives.
     """
     raw = text or ""
     positions = _utf16_positions(raw)
@@ -157,7 +160,7 @@ def render_tl_text(text: str, entities: Optional[List[Dict[str, Any]]] = None) -
         end = _utf16_to_index(positions, offset + length)
         if end <= start or end > len(raw):
             continue
-        if kind not in _WRAP and kind not in ("messageEntityPre", "messageEntityTextUrl"):
+        if kind not in _WRAP and kind != "messageEntityTextUrl":
             continue
         spans.append((start, end, kind, entity))
 
@@ -207,10 +210,10 @@ def _wrap_node(node: Dict[str, Any], inner: str) -> str:
         if not label_plain or label_plain == url or label_plain.rstrip("/") == url.rstrip("/"):
             return safe_url
         return f"[{inner}]({safe_url})"
-    if kind == "messageEntityPre":
-        language = str(node["entity"].get("language") or "").strip()
-        return f"```{language}\n{inner}\n```"
-    opening, closing = _WRAP[kind]
+    wrap = _WRAP.get(kind)
+    if not wrap:
+        return inner
+    opening, closing = wrap
     return f"{opening}{inner}{closing}"
 
 
@@ -295,8 +298,14 @@ def _photo_media(photo: Dict[str, Any]) -> Optional[MediaItem]:
         kind="photo",
         filename=f"photo-{identifier}.jpg",
         downloadable=True,
+        mime="image/jpeg",
         ref={"location": location, "size": size_bytes},
     )
+
+
+# Document attributes that change which Bale method is the right one.
+_AUDIO_MIMES = {"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a"}
+_ANIMATION_MIMES = {"video/mp4": ".mp4", "image/gif": ".mp4"}
 
 
 def _document_media(document: Dict[str, Any]) -> MediaItem:
@@ -316,9 +325,14 @@ def _document_media(document: Dict[str, Any]) -> MediaItem:
     video = _document_attribute(document, "documentAttributeVideo")
     audio = _document_attribute(document, "documentAttributeAudio")
     animated = _document_attribute(document, "documentAttributeAnimated")
+    mime = str(document.get("mime_type") or "").lower()
 
     if sticker is not None:
-        item = MediaItem(kind="sticker", filename=filename or "sticker.webp", downloadable=True, ref=ref)
+        item = MediaItem(kind="sticker", filename=filename or "sticker.webp", downloadable=True, ref=ref, mime=mime)
+    elif animated is not None:
+        # Telegram-style GIF: Bale's sendAnimation wants an MP4-style file.
+        name = filename if filename.lower().endswith((".mp4", ".mov", ".webm")) else "animation.mp4"
+        item = MediaItem(kind="animation", filename=name, downloadable=True, ref=ref, mime=mime or "video/mp4")
     elif video is not None:
         duration = int(video.get("duration") or 0)
         item = MediaItem(
@@ -326,9 +340,40 @@ def _document_media(document: Dict[str, Any]) -> MediaItem:
             filename=filename,
             title="",
             duration=duration or None,
+            width=int(video.get("w") or 0) or None,
+            height=int(video.get("h") or 0) or None,
+            round_video=bool(video.get("round_message")),
             downloadable=True,
             ref=ref,
+            mime=mime or "video/mp4",
         )
+    elif audio is not None:
+        duration = int(audio.get("duration") or 0)
+        if audio.get("voice"):
+            name = filename if filename.lower().endswith(".ogg") else (filename or "voice.ogg")
+            item = MediaItem(
+                kind="voice",
+                filename=name,
+                duration=duration or None,
+                downloadable=True,
+                ref=ref,
+                mime=mime or "audio/ogg",
+            )
+        else:
+            extension = _AUDIO_MIMES.get(mime, "")
+            name = filename
+            if extension and not name.lower().endswith(extension):
+                name = name + extension
+            item = MediaItem(
+                kind="audio",
+                filename=name or "audio.mp3",
+                title=str(audio.get("title") or ""),
+                performer=str(audio.get("performer") or ""),
+                duration=duration or None,
+                downloadable=True,
+                ref=ref,
+                mime=mime or "audio/mpeg",
+            )
     else:
         item = MediaItem(
             kind="document",
@@ -336,9 +381,8 @@ def _document_media(document: Dict[str, Any]) -> MediaItem:
             title=filename,
             downloadable=True,
             ref=ref,
+            mime=mime,
         )
-        if audio is not None and not audio.get("voice") and not animated:
-            item.title = str(audio.get("title") or filename)
 
     # a thumbnail doubles as the fallback picture when a video download fails
     thumbs = document.get("thumbs") or []
@@ -357,6 +401,59 @@ def _document_media(document: Dict[str, Any]) -> MediaItem:
         }
         item.thumb_ref = {"location": thumb_location, "size": int(best_thumb["size"])}
     return item
+
+
+def _geo_media(media: Dict[str, Any], venue: bool = False) -> Optional[MediaItem]:
+    geo = media.get("geo")
+    if not isinstance(geo, dict):
+        return None
+    latitude = geo.get("lat")
+    longitude = geo.get("long")
+    if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
+        return None
+    title = str(media.get("title") or "") if venue else ""
+    address = str(media.get("address") or "") if venue else ""
+    return MediaItem(
+        kind="location",
+        latitude=float(latitude),
+        longitude=float(longitude),
+        title=title,
+        filename=address,
+        downloadable=False,
+    )
+
+
+def _contact_media(media: Dict[str, Any]) -> MediaItem:
+    return MediaItem(
+        kind="contact",
+        phone=str(media.get("phone_number") or ""),
+        first_name=str(media.get("first_name") or ""),
+        last_name=str(media.get("last_name") or ""),
+        downloadable=False,
+    )
+
+
+def _poll_media(media: Dict[str, Any]) -> Optional[MediaItem]:
+    poll = media.get("poll")
+    if not isinstance(poll, dict):
+        return None
+    options: List[str] = []
+    for answer in poll.get("answers") or []:
+        if isinstance(answer, dict) and answer.get("text"):
+            options.append(str(answer["text"]))
+    return MediaItem(
+        kind="poll",
+        poll={"question": str(poll.get("question") or ""), "options": options},
+        downloadable=False,
+    )
+
+
+_UNSUPPORTED_MEDIA = {
+    "messageMediaDice": "dice",
+    "messageMediaGame": "game",
+    "messageMediaInvoice": "invoice",
+    "messageMediaLiveStream": "live-stream",
+}
 
 
 def _collect_message_media(message: Dict[str, Any], post: Post) -> None:
@@ -380,11 +477,27 @@ def _collect_message_media(message: Dict[str, Any], post: Post) -> None:
     elif predicate in ("messageMediaWebPage", "messageMediaEmpty"):
         return  # link preview / no media
     elif predicate in ("messageMediaGeo", "messageMediaGeoLive"):
-        post.unsupported.append("location")
+        item = _geo_media(media)
+        if item is not None:
+            post.media.append(item)
+        else:
+            post.unsupported.append("location")
+    elif predicate == "messageMediaVenue":
+        item = _geo_media(media, venue=True)
+        if item is not None:
+            post.media.append(item)
+        else:
+            post.unsupported.append("location")
+    elif predicate == "messageMediaContact":
+        post.media.append(_contact_media(media))
     elif predicate == "messageMediaPoll":
-        post.unsupported.append("poll")
+        item = _poll_media(media)
+        if item is not None:
+            post.media.append(item)
+        else:
+            post.unsupported.append("poll")
     elif predicate and predicate != "messageMediaUnsupported":
-        post.unsupported.append("media")
+        post.unsupported.append(_UNSUPPORTED_MEDIA.get(predicate, "media"))
 
 
 def post_from_tl_message(
@@ -421,6 +534,14 @@ def post_from_tl_message(
         return post
 
     post.text = render_tl_text(str(message.get("message") or ""), message.get("entities"))
+
+    try:
+        post.edit_date = int(message.get("edit_date") or 0)
+    except (TypeError, ValueError):
+        post.edit_date = 0
+    grouped = message.get("grouped_id")
+    if isinstance(grouped, int) and grouped:
+        post.grouped_id = grouped
 
     fwd = message.get("fwd_from")
     if isinstance(fwd, dict):
@@ -686,10 +807,7 @@ class AccountEitaaClient(EitaaClient):
     # -- reading ---------------------------------------------------------
     def fetch_latest(self, channel: str, limit_pages: int = 6,
                      stop_at_id: Optional[int] = None) -> List[Post]:
-        peer = channel
-        if not (channel.startswith("@") or ":" in channel or "eitaa.com/" in channel
-                or "eitaa.ir/" in channel):
-            peer = f"@{channel}"
+        peer = self._peer_reference(channel)
         try:
             return self._run(self._fetch_latest_async(peer, channel, limit_pages, stop_at_id))
         except EitaaSessionMissing:
@@ -706,14 +824,22 @@ class AccountEitaaClient(EitaaClient):
         offset_id = 0
         for _ in range(max(1, limit_pages)):
             response = await client.messages.history(peer, limit=PAGE_SIZE, offset_id=offset_id)
-            messages = [
+            raw_messages = [
                 m for m in (response.get("messages") or []) if isinstance(m, dict)
             ]
-            if not messages:
+            if not raw_messages:
                 break
             maps = _EntityMaps.from_response(response)
             ids: List[int] = []
-            for message in messages:
+            for message in raw_messages:
+                predicate = str(message.get("_") or "")
+                if predicate == "messageEmpty":
+                    # the server did not return this id: it was deleted
+                    try:
+                        ids.append(int(message.get("id") or 0))
+                    except (TypeError, ValueError):
+                        pass
+                    continue
                 post = post_from_tl_message(
                     message, channel, base_url=self.base_url, entities=maps
                 )
@@ -721,15 +847,93 @@ class AccountEitaaClient(EitaaClient):
                     continue
                 collected.setdefault(post.id, post)
                 ids.append(post.id)
+            ids = [i for i in ids if i > 0]
             if not ids:
                 break
             oldest = min(ids)
             if stop_at_id is not None and oldest <= stop_at_id + 1:
                 break
-            if len(messages) < PAGE_SIZE or oldest <= 1:
+            if len(raw_messages) < PAGE_SIZE or oldest <= 1:
                 break
             offset_id = oldest
+        # every existing post with an id >= the oldest one collected was
+        # returned (deleted ids come back as ``messageEmpty``), so a missing
+        # post inside that range was deleted on Eitaa
+        self.last_fetch_coverage = min(collected) if collected else None
         return [collected[key] for key in sorted(collected)]
+
+    # -- verification (used before deleting anything on Bale) ------------
+    def existing_ids(self, channel: str, ids: List[int]) -> Optional[set[int]]:
+        """Return which of ``ids`` still exist in the Eitaa channel.
+
+        Uses ``channels.getMessages`` (falls back to ``messages.getMessages``)
+        and treats ``messageEmpty`` as deleted.  Returns ``None`` when the
+        lookup itself is not possible, so callers never delete on a guess.
+        """
+        if not ids:
+            return set()
+        peer = self._peer_reference(channel)
+        try:
+            return self._run(self._existing_ids_async(peer, list(ids)))
+        except EitaaSessionMissing:
+            raise
+        except Exception as exc:
+            if _looks_like_unknown_peer(exc):
+                raise LookupError(f"Eitaa channel not found: {channel} ({exc})") from exc
+            log.warning("Eitaa existence check failed (%s); not deleting anything", exc)
+            return None
+
+    async def _existing_ids_async(self, peer: str, ids: List[int]) -> Optional[set[int]]:
+        client = self._ensure_client()
+        resolved = None
+        resolve = getattr(getattr(client, "peers", None), "resolve", None)
+        if callable(resolve):
+            try:
+                resolved = await resolve(peer)
+            except Exception:
+                resolved = None
+        found: set[int] = set()
+        answered: set[int] = set()
+        if isinstance(resolved, dict) and resolved.get("_") == "inputPeerChannel":
+            channel = {
+                "_": "inputChannel",
+                "channel_id": resolved.get("channel_id"),
+                "access_hash": resolved.get("access_hash"),
+            }
+            response = await client.invoke(
+                "channels.getMessages",
+                {"channel": channel, "id": [{"_": "inputMessageID", "id": i} for i in ids]},
+            )
+        else:
+            response = await client.invoke(
+                "messages.getMessages",
+                {"id": [{"_": "inputMessageID", "id": i} for i in ids]},
+            )
+        if not isinstance(response, dict):
+            return None
+        for message in response.get("messages") or []:
+            if not isinstance(message, dict):
+                continue
+            try:
+                message_id = int(message.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if message_id <= 0:
+                continue
+            answered.add(message_id)
+            if str(message.get("_") or "") != "messageEmpty":
+                found.add(message_id)
+        # Only an explicit ``messageEmpty`` means "deleted"; an id the server
+        # did not mention at all is treated as still existing (never delete on
+        # an ambiguous answer).
+        return found | (set(ids) - answered)
+
+    @staticmethod
+    def _peer_reference(channel: str) -> str:
+        if channel.startswith("@") or ":" in channel or "eitaa.com/" in channel \
+                or "eitaa.ir/" in channel:
+            return channel
+        return f"@{channel}"
 
     # -- media download --------------------------------------------------
     def download_ref(self, ref: Dict[str, Any], max_bytes: int) -> bytes:

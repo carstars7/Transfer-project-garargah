@@ -44,6 +44,14 @@ class Settings:
     dry_run: bool = False
     send_latest: Optional[int] = None  # manual override: send newest N posts now
     attach_source_link: bool = False   # add a "source" footer to every post
+    # Two-way parity with Bale's editMessageText / editMessageCaption /
+    # deleteMessage: an Eitaa post that was edited or deleted after it was
+    # forwarded is updated/removed on Bale too.
+    propagate_edits: bool = True
+    propagate_deletes: bool = True
+    # How many posts below the last forwarded one are re-read on every run to
+    # look for edits / deletions.
+    edit_window: int = 20
 
     @property
     def max_upload_bytes(self) -> int:
@@ -124,4 +132,7 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
         dry_run=_env_bool("DRY_RUN", bool(raw.get("dry_run", False))),
         send_latest=send_latest,
         attach_source_link=_env_bool("ATTACH_SOURCE_LINK", bool(raw.get("attach_source_link", False))),
+        propagate_edits=_env_bool("PROPAGATE_EDITS", bool(raw.get("propagate_edits", True))),
+        propagate_deletes=_env_bool("PROPAGATE_DELETES", bool(raw.get("propagate_deletes", True))),
+        edit_window=int(os.environ.get("EDIT_WINDOW", raw.get("edit_window", 20))),
     )

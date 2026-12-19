@@ -147,7 +147,8 @@ class RenderTextTests(unittest.TestCase):
             {"_": "messageEntityBold", "offset": 0, "length": 5},
             {"_": "messageEntityItalic", "offset": 6, "length": 5},
         ]
-        self.assertEqual(render_tl_text(text, entities), "**hello** __world__")
+        # Bale Markdown is single-marker: *bold* and _italic_
+        self.assertEqual(render_tl_text(text, entities), "*hello* _world_")
 
     def test_text_url_becomes_markdown_link(self):
         text = "see docs now"
@@ -163,7 +164,7 @@ class RenderTextTests(unittest.TestCase):
         # 😀 is 2 UTF-16 units, so "bold" starts at offset 4 (after "😀 ab"? no: "😀 "=3 units)
         text = "😀 bold"
         entities = [{"_": "messageEntityBold", "offset": 3, "length": 4}]
-        self.assertEqual(render_tl_text(text, entities), "😀 **bold**")
+        self.assertEqual(render_tl_text(text, entities), "😀 *bold*")
 
     def test_line_breaks_are_preserved(self):
         self.assertEqual(render_tl_text("one\ntwo"), "one\ntwo")
@@ -492,24 +493,81 @@ class AccountClientTests(unittest.TestCase):
 # --------------------------------------------------------------------------
 
 class FakeBale:
+    """Records every send/edit/delete call made by the Syncer."""
+
     def __init__(self):
         self.sent = []
+        self.edits = []
+        self.deletes = []
+        self.fail_methods = set()
+
+    def _record(self, method, data):
+        from eitaa2bale.bale import BaleError
+        self.sent.append((method, data))
+        if method in self.fail_methods:
+            raise BaleError(f"Bale {method} failed: unsupported", error_code=400,
+                            description="unsupported")
+        return {"message_id": len(self.sent)}
 
     def send_message(self, chat_id, text, **extra):
-        self.sent.append(("sendMessage", {"chat_id": chat_id, "text": text}))
-        return {"message_id": len(self.sent)}
+        return self._record("sendMessage", {"chat_id": chat_id, "text": text, **extra})
+
+    def _file(self, method, chat_id, data, filename, caption, extra):
+        return self._record(method, {"chat_id": chat_id, "filename": filename,
+                                     "len": len(data), "caption": caption, **extra})
 
     def send_photo(self, chat_id, data, filename, caption=None, **extra):
-        self.sent.append(("sendPhoto", {"filename": filename, "len": len(data), "caption": caption}))
-        return {"message_id": len(self.sent)}
+        return self._file("sendPhoto", chat_id, data, filename, caption, extra)
 
     def send_video(self, chat_id, data, filename, caption=None, **extra):
-        self.sent.append(("sendVideo", {"filename": filename, "len": len(data), "caption": caption}))
-        return {"message_id": len(self.sent)}
+        return self._file("sendVideo", chat_id, data, filename, caption, extra)
+
+    def send_animation(self, chat_id, data, filename, caption=None, **extra):
+        return self._file("sendAnimation", chat_id, data, filename, caption, extra)
+
+    def send_audio(self, chat_id, data, filename, caption=None, **extra):
+        return self._file("sendAudio", chat_id, data, filename, caption, extra)
+
+    def send_voice(self, chat_id, data, filename, caption=None, **extra):
+        return self._file("sendVoice", chat_id, data, filename, caption, extra)
 
     def send_document(self, chat_id, data, filename, caption=None, **extra):
-        self.sent.append(("sendDocument", {"filename": filename, "len": len(data), "caption": caption}))
-        return {"message_id": len(self.sent)}
+        return self._file("sendDocument", chat_id, data, filename, caption, extra)
+
+    def send_sticker(self, chat_id, data, filename, **extra):
+        return self._record("sendSticker", {"chat_id": chat_id, "filename": filename,
+                                            "len": len(data)})
+
+    def send_media_group(self, chat_id, items, **extra):
+        self.sent.append(("sendMediaGroup", {"chat_id": chat_id, "items": items, **extra}))
+        if "sendMediaGroup" in self.fail_methods:
+            from eitaa2bale.bale import BaleError
+            raise BaleError("Bale sendMediaGroup failed: unsupported", error_code=400)
+        start = len(self.sent) * 10
+        return [{"message_id": start + i} for i in range(len(items))]
+
+    def send_location(self, chat_id, latitude, longitude, **extra):
+        return self._record("sendLocation", {"chat_id": chat_id, "latitude": latitude,
+                                             "longitude": longitude, **extra})
+
+    def send_contact(self, chat_id, phone_number, first_name, last_name=None, **extra):
+        return self._record("sendContact", {"chat_id": chat_id, "phone_number": phone_number,
+                                            "first_name": first_name, "last_name": last_name,
+                                            **extra})
+
+    def edit_message_text(self, chat_id, message_id, text, **extra):
+        self.edits.append(("editMessageText", {"chat_id": chat_id, "message_id": message_id,
+                                                "text": text}))
+        return {"message_id": message_id}
+
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        self.edits.append(("editMessageCaption", {"chat_id": chat_id, "message_id": message_id,
+                                                   "caption": caption}))
+        return {"message_id": message_id}
+
+    def delete_message(self, chat_id, message_id):
+        self.deletes.append((chat_id, message_id))
+        return True
 
     def get_me(self):
         return {"id": 1, "username": "bot"}
@@ -577,30 +635,30 @@ class AccountSyncTests(unittest.TestCase):
         self.assertEqual(bale.sent[0][1]["filename"], "video_preview.jpg")
         self.assertEqual(bale.sent[0][1]["caption"], "ویدیو")
 
-    def test_sticker_webp_goes_as_document(self):
+    def test_sticker_uses_send_sticker_and_caption_follows(self):
         post = post_from_tl_message(tl_text_message(34, "استیکر", media=tl_sticker()), "testentegal")
         sent = self._run_deliver(post, files=b"R" * 8000)  # tl_sticker() says 8000 bytes
-        self.assertEqual(sent[0][0], "sendDocument")
+        self.assertEqual([m for m, _ in sent], ["sendSticker", "sendMessage"])
         self.assertEqual(sent[0][1]["filename"], "sticker.webp")
-        self.assertEqual(sent[0][1]["caption"], "استیکر")
+        # Bale's sendSticker has no caption parameter, so the text follows
+        self.assertEqual(sent[1][1]["text"], "استیکر")
 
-    def test_png_sticker_goes_as_photo(self):
+    def test_sticker_falls_back_to_document_when_bale_rejects_it(self):
         from eitaa2bale.state import State
         from eitaa2bale.sync import Syncer
 
         post = post_from_tl_message(tl_text_message(35, "", media=tl_sticker()), "testentegal")
-        post.media[0].filename = "sticker.png"
         with tempfile.TemporaryDirectory() as tmp:
-            client, _ = make_client(tmp, FakeCli([], b""))
-            client.download_ref = lambda ref, max_bytes: b"\x89PNG"  # type: ignore[method-assign]
+            client, _ = make_client(tmp, FakeCli([], b"R" * 8000))
             state = State.load(os.path.join(tmp, "state.json"))
             bale = FakeBale()
+            bale.fail_methods.add("sendSticker")
             settings = Settings(channels=[ChannelPair("testentegal", "@testentegal")], bale_token="t")
             syncer = Syncer(settings, state, eitaa=client, bale=bale)
             entry = state.channel("testentegal", "@testentegal")
             syncer._deliver(ChannelPair("testentegal", "@testentegal"), entry, post, force=True)
             client.close()
-        self.assertEqual(bale.sent[0][0], "sendPhoto")
+        self.assertEqual([m for m, _ in bale.sent], ["sendSticker", "sendDocument"])
 
     def test_failed_document_download_keeps_name_note(self):
         from eitaa2bale.state import State

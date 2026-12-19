@@ -169,7 +169,9 @@ def main(argv: List[str] | None = None) -> int:
         stats = syncer.run()
     finally:
         _close_quietly(syncer.eitaa)
-    log.info("Done. sent=%d skipped=%d failed=%d", stats["sent"], stats["skipped"], stats["failed"])
+    log.info("Done. sent=%d edited=%d deleted=%d skipped=%d failed=%d",
+             stats["sent"], stats.get("edited", 0), stats.get("deleted", 0),
+             stats["skipped"], stats["failed"])
     return 0 if stats["failed"] == 0 else 1
 
 

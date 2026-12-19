@@ -1,4 +1,4 @@
-"""Minimal Bale Bot API client (sendMessage / sendPhoto / sendVideo / sendDocument).
+"""Bale Bot API client covering every content type Bale supports.
 
 Bale's Bot API is Telegram-compatible::
 
@@ -6,6 +6,15 @@ Bale's Bot API is Telegram-compatible::
 
 with multipart/form-data for uploads, and JSON responses of the shape
 ``{"ok": true, "result": ...}`` / ``{"ok": false, "error_code": 400, "description": "..."}``.
+
+Supported here (see docs.bale.ai):
+
+* text: ``sendMessage`` / ``editMessageText`` (Markdown, split at 4096 chars)
+* files: ``sendPhoto``, ``sendVideo``, ``sendAnimation``, ``sendAudio``,
+  ``sendVoice``, ``sendDocument``, ``sendSticker``
+* albums: ``sendMediaGroup`` (photos/videos, files lifted to ``attach://``)
+* specials: ``sendLocation``, ``sendContact``
+* captions: ``editMessageCaption``; removal: ``deleteMessage``
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ DEFAULT_API_BASE = "https://tapi.bale.ai"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_TEXT_CHARS = 4096
 MAX_CAPTION_CHARS = 4096  # Bale captions are longer than Telegram's 1024
+MAX_ALBUM_CAPTION_CHARS = 1024  # InputMedia caption inside sendMediaGroup
 
 
 class BaleError(RuntimeError):
@@ -61,19 +71,23 @@ def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> List[str]:
 # Transport
 # --------------------------------------------------------------------------
 
-def _encode_multipart(fields: Dict[str, str], files: Dict[str, Tuple[str, bytes, str]]) -> Tuple[bytes, str]:
+def _encode_multipart(fields: Dict[str, Any], files: Dict[str, Tuple[str, bytes, str]]) -> Tuple[bytes, str]:
     boundary = "----Eitaa2Bale" + uuid.uuid4().hex
     body = bytearray()
 
-    def add_field(name: str, value: str) -> None:
+    def add_field(name: str, value: Any) -> None:
         body.extend(f"--{boundary}\r\n".encode())
         body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
-        body.extend(str(value).encode("utf-8"))
+        if isinstance(value, (dict, list)):
+            # sendMediaGroup takes a JSON-serialised array of InputMedia
+            body.extend(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        else:
+            body.extend(str(value).encode("utf-8"))
         body.extend(b"\r\n")
 
     for name, value in fields.items():
         if value is not None:
-            add_field(name, str(value))
+            add_field(name, value)
 
     for name, (filename, data, mime) in files.items():
         body.extend(f"--{boundary}\r\n".encode())
@@ -181,6 +195,80 @@ class BaleClient:
                    caption: Optional[str] = None, **extra: Any) -> Any:
         return self._send_file("sendVideo", "video", chat_id, data, filename, caption, **extra)
 
+    def send_animation(self, chat_id: str, data: bytes, filename: str = "animation.mp4",
+                       caption: Optional[str] = None, **extra: Any) -> Any:
+        return self._send_file("sendAnimation", "animation", chat_id, data, filename, caption, **extra)
+
+    def send_audio(self, chat_id: str, data: bytes, filename: str = "audio.mp3",
+                   caption: Optional[str] = None, **extra: Any) -> Any:
+        return self._send_file("sendAudio", "audio", chat_id, data, filename, caption, **extra)
+
+    def send_voice(self, chat_id: str, data: bytes, filename: str = "voice.ogg",
+                   caption: Optional[str] = None, **extra: Any) -> Any:
+        return self._send_file("sendVoice", "voice", chat_id, data, filename, caption, **extra)
+
     def send_document(self, chat_id: str, data: bytes, filename: str = "file.bin",
                       caption: Optional[str] = None, **extra: Any) -> Any:
         return self._send_file("sendDocument", "document", chat_id, data, filename, caption, **extra)
+
+    def send_sticker(self, chat_id: str, data: bytes, filename: str = "sticker.webp", **extra: Any) -> Any:
+        return self._send_file("sendSticker", "sticker", chat_id, data, filename, None, **extra)
+
+    def send_media_group(self, chat_id: str, items: List[Dict[str, Any]], **extra: Any) -> Any:
+        """Send an album: ``items`` are dicts ``{type, data, filename, caption?}``.
+
+        Bale accepts only ``photo`` and ``video`` items in a media group; each
+        file is uploaded as its own multipart part and referenced from the JSON
+        ``media`` array as ``attach://<name>``.
+        """
+        media: List[Dict[str, Any]] = []
+        files: Dict[str, Tuple[str, bytes, str]] = {}
+        for index, item in enumerate(items):
+            attach = f"file{index}"
+            mime = mimetypes.guess_type(item.get("filename") or "")[0] or "application/octet-stream"
+            files[attach] = (item.get("filename") or f"file{index}", item["data"], mime)
+            entry: Dict[str, Any] = {
+                "type": item.get("type") or "photo",
+                "media": f"attach://{attach}",
+            }
+            if item.get("caption"):
+                entry["caption"] = str(item["caption"])[:MAX_ALBUM_CAPTION_CHARS]
+            for key in ("duration", "width", "height", "title"):
+                if item.get(key):
+                    entry[key] = item[key]
+            media.append(entry)
+        fields: Dict[str, Any] = {"chat_id": chat_id, "media": media}
+        fields.update({k: v for k, v in extra.items() if v is not None})
+        return self.call("sendMediaGroup", fields, files=files)
+
+    def send_location(self, chat_id: str, latitude: float, longitude: float, **extra: Any) -> Any:
+        fields: Dict[str, Any] = {"chat_id": chat_id, "latitude": latitude, "longitude": longitude}
+        fields.update({k: v for k, v in extra.items() if v is not None})
+        return self.call("sendLocation", fields)
+
+    def send_contact(self, chat_id: str, phone_number: str, first_name: str,
+                     last_name: Optional[str] = None, **extra: Any) -> Any:
+        fields: Dict[str, Any] = {"chat_id": chat_id, "phone_number": phone_number,
+                                  "first_name": first_name}
+        if last_name:
+            fields["last_name"] = last_name
+        fields.update({k: v for k, v in extra.items() if v is not None})
+        return self.call("sendContact", fields)
+
+    # -- edits / deletes --------------------------------------------------
+    def edit_message_text(self, chat_id: str, message_id: int, text: str, **extra: Any) -> Any:
+        fields: Dict[str, Any] = {"chat_id": chat_id, "message_id": int(message_id),
+                                  "text": text[:MAX_TEXT_CHARS]}
+        fields.update({k: v for k, v in extra.items() if v is not None})
+        return self.call("editMessageText", fields)
+
+    def edit_message_caption(self, chat_id: str, message_id: int,
+                             caption: Optional[str], **extra: Any) -> Any:
+        fields: Dict[str, Any] = {"chat_id": chat_id, "message_id": int(message_id)}
+        if caption:
+            fields["caption"] = caption[:MAX_CAPTION_CHARS]
+        fields.update({k: v for k, v in extra.items() if v is not None})
+        return self.call("editMessageCaption", fields)
+
+    def delete_message(self, chat_id: str, message_id: int) -> Any:
+        return self.call("deleteMessage", {"chat_id": chat_id, "message_id": int(message_id)})
