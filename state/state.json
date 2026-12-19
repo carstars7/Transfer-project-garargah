@@ -4,10 +4,10 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-18T18:45:09Z",
-      "last_seen_id": 21,
+      "last_seen_id": 22,
       "processed": {
         "1": {
-          "at": "2026-12-18T21:33:52Z",
+          "at": "2026-12-19T05:25:51Z",
           "attempts": 0,
           "reason": "service message",
           "status": "skipped"
@@ -77,6 +77,11 @@
           "attempts": 0,
           "status": "ok"
         },
+        "22": {
+          "at": "2026-12-19T05:25:52Z",
+          "attempts": 0,
+          "status": "ok"
+        },
         "3": {
           "at": "2026-12-18T18:45:07Z",
           "attempts": 0,
@@ -88,7 +93,7 @@
           "status": "ok"
         },
         "5": {
-          "at": "2026-12-18T21:33:52Z",
+          "at": "2026-12-19T05:25:51Z",
           "attempts": 0,
           "reason": "service message",
           "status": "skipped"
