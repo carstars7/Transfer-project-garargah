@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T15:39:28Z",
-      "last_seen_id": 40,
+      "last_seen_id": 41,
       "processed": {
         "1": {
           "at": "2026-12-19T09:17:43Z",
@@ -339,6 +339,33 @@
           "status": "ok",
           "text_ids": [
             54
+          ]
+        },
+        "41": {
+          "at": "2026-12-19T15:40:58Z",
+          "attempts": 0,
+          "bale_ids": [
+            61
+          ],
+          "bale_primary": 61,
+          "fingerprint": "747c3e3682cd500b",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "rubika_attempts": 0,
+          "rubika_fingerprint": "747c3e3682cd500b",
+          "rubika_ids": [
+            "2012275720994080047"
+          ],
+          "rubika_kind": "text",
+          "rubika_media_sig": "97d170e1550eee4a",
+          "rubika_primary": "2012275720994080047",
+          "rubika_status": "ok",
+          "rubika_text_ids": [
+            "2012275720994080047"
+          ],
+          "status": "ok",
+          "text_ids": [
+            61
           ]
         },
         "5": {
