@@ -3,8 +3,13 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-19T16:20:15Z",
+      "initialized_at": "2026-12-19T16:20:54Z",
       "last_seen_id": 41,
+      "pin_sync": {
+        "active_source_id": null,
+        "source_last_seen_id": 38,
+        "state_initialized": true
+      },
       "processed": {
         "1": {
           "at": "2026-12-19T09:17:43Z",
