@@ -26,9 +26,11 @@ on:
         required: false
         default: false
 
-# Never run two syncs at the same time (state commit would conflict).
+# Never run two syncs at the same time (state commit would conflict). The
+# read-only Rubika chat-id lookup uses a separate group so it cannot cancel or
+# be cancelled by a normal forwarding run.
 concurrency:
-  group: eitaa2bale-sync
+  group: ${{ github.event.inputs.discover_rubika_chats == 'true' && 'rubika-chat-id-discovery' || 'eitaa2bale-sync' }}
   cancel-in-progress: false
 
 permissions:
