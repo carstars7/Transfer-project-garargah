@@ -1,0 +1,53 @@
+name: tmp probe resolve
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
+    env:
+      EITAA_SESSION_JSON: ${{ secrets.EITAA_SESSION_JSON }}
+      EITAA_HTTP2: ${{ vars.EITAA_HTTP2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install eitaa-cli
+        run: python3 -m pip install --quiet --disable-pip-version-check "eitaa-cli @ git+https://github.com/MokhtariF1/eitaa-cli.git@685a71e12d78cf58cb18074e08aad4c8e06981a0"
+      - name: Probe
+        run: |
+          python3 - <<'PY' 2>&1 | tail -n 60
+          import asyncio, json, os, sys
+          sys.path.insert(0, ".")
+          from eitaa2bale.eitaa_account import AccountEitaaClient
+
+          async def main():
+              c = AccountEitaaClient(profile="eitaa2bale", timeout=40)
+              cli = await c._create_client()
+              print("client ok")
+              for method, params in [
+                  ("contacts.resolveUsername", {"username": "testentegal"}),
+                  ("contacts.search", {"q": "testentegal", "limit": 10}),
+              ]:
+                  try:
+                      raw = await cli.invoke(method, params)
+                      print("OK", method, repr(raw)[:1200])
+                  except Exception as exc:
+                      print("ERR", method, type(exc).__name__, str(exc)[:400])
+              try:
+                  r = await cli.dialogs.list(limit=30)
+                  print("DIALOGS", json.dumps(r)[:800])
+              except Exception as exc:
+                  print("ERR dialogs", type(exc).__name__, str(exc)[:300])
+              try:
+                  await cli.close()
+              except Exception:
+                  pass
+          asyncio.run(main())
+          PY
+      - name: Publish probe output as annotation
+        if: always()
+        run: echo probe-done
