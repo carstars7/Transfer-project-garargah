@@ -3,7 +3,7 @@
     "testentegal": {
       "bale": "@testentegal",
       "initialized": true,
-      "initialized_at": "2026-12-19T15:37:23Z",
+      "initialized_at": "2026-12-19T15:39:28Z",
       "last_seen_id": 40,
       "processed": {
         "1": {
@@ -375,7 +375,8 @@
           "media_sig": "bc17659ace528e88",
           "status": "ok"
         }
-      }
+      },
+      "rubika": "c0ENv9g0891896a38ad65fad9a0632e0"
     }
   },
   "version": 1
