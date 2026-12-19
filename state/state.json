@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T11:28:33Z",
-      "last_seen_id": 34,
+      "last_seen_id": 40,
       "processed": {
         "1": {
           "at": "2026-12-19T09:17:43Z",
@@ -253,12 +253,93 @@
             49
           ]
         },
+        "35": {
+          "at": "2026-12-19T11:30:15Z",
+          "attempts": 0,
+          "bale_ids": [
+            50
+          ],
+          "bale_primary": 50,
+          "fingerprint": "ae6f3d9a34abf899",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            50
+          ]
+        },
+        "36": {
+          "at": "2026-12-19T11:30:22Z",
+          "attempts": 0,
+          "bale_ids": [
+            51
+          ],
+          "bale_primary": 51,
+          "fingerprint": "ee29ed9ae0ea9882",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            51
+          ]
+        },
+        "37": {
+          "at": "2026-12-19T11:30:23Z",
+          "attempts": 0,
+          "bale_ids": [
+            52
+          ],
+          "bale_primary": 52,
+          "fingerprint": "53a8f65928648086",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            52
+          ]
+        },
+        "38": {
+          "at": "2026-12-19T11:30:42Z",
+          "attempts": 0,
+          "bale_ids": [
+            53
+          ],
+          "bale_primary": 53,
+          "fingerprint": "41ac073fbe81f745",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            53
+          ]
+        },
+        "39": {
+          "at": "2026-12-19T11:30:14Z",
+          "attempts": 0,
+          "reason": "service message",
+          "status": "skipped"
+        },
         "4": {
           "at": "2026-12-18T18:45:09Z",
           "attempts": 0,
           "fingerprint": "e740a4d9ce0d0d8f",
           "media_sig": "85d47f6793494c49",
           "status": "ok"
+        },
+        "40": {
+          "at": "2026-12-19T11:30:56Z",
+          "attempts": 0,
+          "bale_ids": [
+            54
+          ],
+          "bale_primary": 54,
+          "fingerprint": "3f8c670b2dd259a8",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            54
+          ]
         },
         "5": {
           "at": "2026-12-19T09:17:43Z",
