@@ -524,6 +524,10 @@ https://tapi.bale.ai/bot<TOKEN>/getUpdates
   اشتباه است (مرحلهٔ ۳).
 * `Eitaa channel not found` → نام کانال ایتا اشتباه است یا کانال عمومی نیست یا حساب
   ایتا به آن دسترسی ندارد.
+* اگر ایتا توکن نشست را **منقضی** کند (معمولاً بعد از حدود ۱۰–۱۲ ساعت بی‌کاری)، برنامه
+  خودش با `eitaaRefreshToken` یک توکن تازه می‌گیرد و کار را ادامه می‌دهد؛ نیازی به
+  تکرار ورود یا عوض‌کردن Secret نیست. (این را در لاگ با پیام
+  «Eitaa account token had expired; refreshed it automatically.» می‌بینید.)
 * `Eitaa account session ...` یا `EITAA_SESSION_JSON` نداشتن/خراب بودن → مرحلهٔ ۴-۲
   را انجام دهید (Secret `EITAA_SESSION_JSON`).
 * `all Eitaa client endpoints failed` یا `timeout` → مشکل موقت شبکه یا سرور ایتا؛
