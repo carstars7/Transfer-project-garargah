@@ -455,7 +455,7 @@
           "media_sig": "976fdae8f5771100",
           "rubika_attempts": 3,
           "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
-          "rubika_status": "failed",
+          "rubika_status": "skipped",
           "status": "ok",
           "text_ids": [
             72
@@ -479,7 +479,7 @@
           "media_sig": "ebf7fdf484d92e01",
           "rubika_attempts": 3,
           "rubika_error": "Rubika sendContact failed: API error",
-          "rubika_status": "failed",
+          "rubika_status": "skipped",
           "status": "ok",
           "text_ids": []
         },
