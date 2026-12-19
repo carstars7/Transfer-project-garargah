@@ -95,26 +95,38 @@ jobs:
               raise SystemExit(1)
 
           found = {}
+          event_keys = ("channel_post", "edited_channel_post", "message", "edited_message")
 
-          def collect(value):
+          def event_kind(value, path):
+              for key in event_keys:
+                  if key in path or (isinstance(value, dict) and value.get(key) is not None):
+                      return key
+              raw_type = str(value.get("update_type") or value.get("type") or "").lower() if isinstance(value, dict) else ""
+              if "channel" in raw_type and "post" in raw_type:
+                  return "channel_post"
+              if "message" in raw_type:
+                  return "message"
+              return "unknown"
+
+          def add_chat_id(chat_id, kind):
+              if chat_id not in (None, ""):
+                  found.setdefault(str(chat_id), set()).add(kind)
+
+          def collect(value, path=()):
               if isinstance(value, dict):
-                  chat_id = value.get("chat_id")
-                  label = value.get("title") or value.get("chat_title") or value.get("username") or ""
-                  if chat_id not in (None, ""):
-                      found[str(chat_id)] = str(label)
+                  kind = event_kind(value, path)
+                  add_chat_id(value.get("chat_id"), kind)
                   chat = value.get("chat")
                   if isinstance(chat, dict):
-                      nested_id = chat.get("chat_id") or chat.get("id")
-                      nested_label = chat.get("title") or chat.get("username") or label
-                      if nested_id not in (None, ""):
-                          found[str(nested_id)] = str(nested_label)
-                  for child in value.values():
-                      collect(child)
+                      add_chat_id(chat.get("chat_id") or chat.get("id"), kind)
+                  for key, child in value.items():
+                      collect(child, (*path, key))
               elif isinstance(value, list):
                   for child in value:
-                      collect(child)
+                      collect(child, path)
 
           collect(updates)
+
           def workflow_command_escape(value):
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
@@ -125,9 +137,11 @@ jobs:
               raise SystemExit(0)
 
           print("Rubika chat IDs found (message contents and bot token are not printed):")
-          for chat_id in sorted(found):
-              print(f"chat_id={chat_id}")
-              print(f"::notice title=Rubika chat ID::{workflow_command_escape(chat_id)}")
+          for chat_id, kinds in sorted(found.items()):
+              event = ",".join(sorted(kinds))
+              result = f"chat_id={chat_id} update_type={event}"
+              print(result)
+              print(f"::notice title=Rubika chat ID::{workflow_command_escape(result)}")
           PY
 
       - name: Forward new Eitaa posts to configured destinations
