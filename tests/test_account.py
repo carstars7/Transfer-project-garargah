@@ -836,5 +836,120 @@ class ConfigWiringTests(unittest.TestCase):
                 os.environ["EITAA_SOURCE"] = old
 
 
+# --------------------------------------------------------------------------
+# Expired-token handling (eitaa_updates_expire_token → eitaaRefreshToken)
+# --------------------------------------------------------------------------
+
+class _RefreshSettings:
+    layer = 135
+    flags = 32
+    build_version = 2496
+    app_version = "4.6.12 K"
+
+    class web_profile:  # noqa: N801 - simple namespace stand-in
+        @staticmethod
+        def app_info(**kw):
+            return {"_": "eitaaAppInfo", **kw}
+
+
+class _RefreshProfile:
+    def __init__(self, token="OLD"):
+        self.token = token
+        self.imei = "abc__web"
+
+
+class FakeRefreshCli:
+    """Stand-in for an eitaa-cli client whose account token has expired."""
+
+    def __init__(self, refresh_predicate="eitaa_updates_token", token="OLD"):
+        self.refresh_predicate = refresh_predicate
+        self.refresh_calls = 0
+        self.calls = []
+        self.settings = _RefreshSettings()
+        self.profile = _RefreshProfile(token)
+
+        class _Codec:
+            @staticmethod
+            def encode_method(method, params=None):
+                return (method + "|" + repr(params or {})).encode("utf-8")
+
+            def decode_response(inner_self, method, raw):
+                if method == "eitaaRefreshToken":
+                    if self.refresh_predicate == "eitaa_updates_token":
+                        return {"_": "eitaa_updates_token", "token": "NEW", "expire": 0, "date": 0}
+                    return {"_": self.refresh_predicate}
+                return None
+
+        self.codec = _Codec()
+
+        class _Transport:
+            @staticmethod
+            async def post(payload, **kw):
+                self.refresh_calls += 1
+                return b"raw"
+
+            @staticmethod
+            async def close():
+                return None
+
+        self.transport = _Transport()
+
+    async def invoke(self, method, params=None, *, kind="client", token=None):
+        # An expired token comes back as the eitaa_updates_expire_token
+        # predicate for every method; the refreshed one ("NEW") works.
+        self.calls.append((method, self.profile.token))
+        if self.profile.token == "OLD":
+            return {"_": "eitaa_updates_expire_token"}
+        return {"_": "messages.messages", "messages": [], "chats": [], "users": [], "count": 0}
+
+
+class TokenRefreshTests(unittest.TestCase):
+    @staticmethod
+    def _run(coro):
+        import asyncio
+
+        return asyncio.new_event_loop().run_until_complete(coro)
+
+    def test_expired_token_is_refreshed_and_the_call_retried(self):
+        from eitaa2bale.eitaa_account import _install_token_refresh
+
+        fake = FakeRefreshCli()
+        _install_token_refresh(fake)
+        result = self._run(fake.invoke("messages.getHistory", {"peer": "x"}))
+        self.assertEqual(result["_"], "messages.messages")
+        self.assertEqual(fake.refresh_calls, 1)
+        self.assertEqual(fake.profile.token, "NEW")
+        self.assertEqual([c[1] for c in fake.calls], ["OLD", "NEW"])
+
+    def test_non_expired_response_is_passed_through(self):
+        from eitaa2bale.eitaa_account import _install_token_refresh
+
+        fake = FakeRefreshCli(token="FRESH")
+        _install_token_refresh(fake)
+        result = self._run(fake.invoke("messages.getHistory", {"peer": "x"}))
+        self.assertEqual(result["_"], "messages.messages")
+        self.assertEqual(fake.refresh_calls, 0)
+        self.assertEqual(fake.profile.token, "FRESH")
+
+    def test_refresh_returning_no_token_leaves_the_call_alone(self):
+        from eitaa2bale.eitaa_account import _install_token_refresh
+
+        fake = FakeRefreshCli(refresh_predicate="eitaa_token_updating")
+        _install_token_refresh(fake)
+        result = self._run(fake.invoke("messages.getHistory", {"peer": "x"}))
+        self.assertEqual(result["_"], "eitaa_updates_expire_token")
+        self.assertEqual(fake.profile.token, "OLD")
+        self.assertEqual(fake.refresh_calls, 2)
+
+    def test_wrapper_is_installed_only_once(self):
+        from eitaa2bale.eitaa_account import _install_token_refresh
+
+        fake = FakeRefreshCli()
+        _install_token_refresh(fake)
+        first = fake.invoke
+        _install_token_refresh(fake)
+        self.assertIs(fake.invoke, first)
+
+
 if __name__ == "__main__":
     unittest.main()

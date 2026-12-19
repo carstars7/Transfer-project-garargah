@@ -439,6 +439,90 @@ def post_from_tl_message(
 
 
 # --------------------------------------------------------------------------
+# Expired-token handling
+# --------------------------------------------------------------------------
+
+# Eitaa answers every RPC with this predicate once the account token has aged
+# out (the web client calls ``eitaaRefreshToken`` in that case and carries on).
+EXPIRED_TOKEN_PREDICATE = "eitaa_updates_expire_token"
+UPDATING_TOKEN_PREDICATE = "eitaa_token_updating"
+
+
+def _response_predicate(value: Any) -> str:
+    return str(value.get("_") or "") if isinstance(value, dict) else ""
+
+
+async def _refresh_account_token(client: Any) -> Optional[str]:
+    """Ask Eitaa for a fresh account token (``eitaaRefreshToken``).
+
+    The old (expired) token is accepted for this call, so the token saved in
+    the ``EITAA_SESSION_JSON`` secret never has to change.  Returns the new
+    token, or ``None`` when the response was not a token.
+    """
+    codec = getattr(client, "codec", None)
+    settings = getattr(client, "settings", None)
+    transport = getattr(client, "transport", None)
+    profile = getattr(client, "profile", None)
+    if codec is None or settings is None or transport is None or profile is None:
+        return None
+    app_info = settings.web_profile.app_info(
+        build_version=settings.build_version, app_version=settings.app_version
+    )
+    inner = codec.encode_method("eitaaRefreshToken", {"app_info": app_info})
+    outer = codec.encode_method(
+        "eitaaObject",
+        {
+            "token": profile.token,
+            "imei": profile.imei,
+            "packed_data": inner,
+            "layer": settings.layer,
+            "flags": settings.flags,
+        },
+    )
+    for attempt in range(2):
+        raw = await transport.post(outer)
+        value = codec.decode_response("eitaaRefreshToken", raw)
+        predicate = _response_predicate(value)
+        if predicate == "eitaa_updates_token":
+            token = str(value.get("token") or "").strip()
+            return token or None
+        if predicate == UPDATING_TOKEN_PREDICATE and attempt == 0:
+            await asyncio.sleep(1)
+            continue
+        return None
+    return None
+
+
+def _install_token_refresh(client: Any) -> None:
+    """Wrap ``client.invoke`` so an expired token is refreshed transparently.
+
+    Any RPC answered with ``eitaa_updates_expire_token`` triggers one
+    ``eitaaRefreshToken`` call; the new token is kept in memory for the rest
+    of this run and the original call is retried once.
+    """
+    original = getattr(client, "invoke", None)
+    if original is None or getattr(original, "_eitaa_refresh_wrapped", False):
+        return
+
+    async def invoke_with_refresh(
+        method: str, params: Any = None, *, kind: str = "client", token: Optional[str] = None
+    ) -> Any:
+        result = await original(method, params, kind=kind, token=token)
+        if _response_predicate(result) != EXPIRED_TOKEN_PREDICATE:
+            return result
+        new_token = await _refresh_account_token(client)
+        profile = getattr(client, "profile", None)
+        if not new_token or profile is None:
+            return result
+        profile.token = new_token
+        log.info("Eitaa account token had expired; refreshed it automatically.")
+        return await original(method, params, kind=kind, token=token)
+
+    invoke_with_refresh._eitaa_refresh_wrapped = True  # type: ignore[attr-defined]
+    client.invoke = invoke_with_refresh
+
+
+# --------------------------------------------------------------------------
 # Synchronous wrapper around the async eitaa-cli client
 # --------------------------------------------------------------------------
 
@@ -553,7 +637,9 @@ class AccountEitaaClient(EitaaClient):
         endpoint = (os.environ.get("EITAA_ENDPOINT") or "").strip()
         if endpoint:
             settings.endpoint = endpoint
-        return await EitaaAccountClient.create(settings, require_auth=True)
+        client = await EitaaAccountClient.create(settings, require_auth=True)
+        _install_token_refresh(client)
+        return client
 
     def _ensure_client(self) -> Any:
         if self._cli is not None:
