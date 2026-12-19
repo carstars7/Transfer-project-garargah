@@ -215,3 +215,17 @@ class RubikaClient:
 
     def delete_message(self, chat_id: str, message_id: str) -> Any:
         return self.call("deleteMessage", {"chat_id": str(chat_id), "message_id": str(message_id)})
+
+    def pin_chat_message(self, chat_id: str, message_id: str,
+                         disable_notification: bool = True) -> Any:
+        return self.call("pinChatMessage", {
+            "chat_id": str(chat_id),
+            "message_id": str(message_id),
+            "disable_notification": bool(disable_notification),
+        })
+
+    def unpin_chat_message(self, chat_id: str, message_id: str) -> Any:
+        return self.call("unpinChatMessage", {
+            "chat_id": str(chat_id),
+            "message_id": str(message_id),
+        })

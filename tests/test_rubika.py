@@ -126,6 +126,27 @@ class RubikaClientTests(unittest.TestCase):
             "reply_to_message_id": "parent-9",
         })
 
+    def test_pin_and_unpin_use_bot_api_chat_methods(self):
+        calls = []
+
+        def fake_urlopen(request, timeout=None):
+            calls.append(request)
+            return FakeResponse({"status": "OK", "data": True})
+
+        client = RubikaClient("TOKEN")
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
+            client.pin_chat_message("chat-1", "msg-9")
+            client.unpin_chat_message("chat-1", "msg-9")
+
+        self.assertTrue(calls[0].full_url.endswith("/v3/TOKEN/pinChatMessage"))
+        self.assertEqual(json.loads(calls[0].data), {
+            "chat_id": "chat-1", "message_id": "msg-9", "disable_notification": True,
+        })
+        self.assertTrue(calls[1].full_url.endswith("/v3/TOKEN/unpinChatMessage"))
+        self.assertEqual(json.loads(calls[1].data), {
+            "chat_id": "chat-1", "message_id": "msg-9",
+        })
+
     def test_location_coordinates_and_message_ids_are_strings(self):
         calls = []
 

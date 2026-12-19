@@ -10,8 +10,9 @@ Delivery covers every content type both destinations can represent:
 * forwards (source label) and replies (destination message id when the
   replied-to Eitaa post was successfully forwarded there before)
 
-Edits and deletions are propagated independently to each configured
-destination; per-destination message ids/statuses are kept in the state file.
+Edits, deletions, and the active source pin are propagated independently to
+each configured destination; per-destination message ids/pin state/statuses are
+kept in the state file.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from .rubika import (
 from .state import State
 
 log = logging.getLogger("eitaa2bale")
+_PIN_STATE_UNAVAILABLE = object()
 
 # Media kinds that are uploaded as a file and can carry a caption.
 UPLOAD_KINDS = ("photo", "video", "animation", "audio", "voice", "sticker", "document")
@@ -144,10 +146,14 @@ class Syncer:
     # ------------------------------------------------------------------
     def _sync_pair(self, pair: ChannelPair) -> None:
         entry = self.state.channel(pair.eitaa, pair.bale, pair.rubika)
+        pinned_post_id = self._read_pinned_message_id(pair)
 
         # Manual one-off: "send the newest N posts" (used for the first test)
         if self.settings.send_latest:
             self._send_latest(pair, entry, int(self.settings.send_latest))
+            self._sync_pin_state(pair, entry, pinned_post_id)
+            if self.state.dirty:
+                self.state.save()
             return
 
         posts = self.eitaa.fetch_latest(pair.eitaa, limit_pages=self.settings.max_pages,
@@ -156,15 +162,21 @@ class Syncer:
                                         ))
         if not posts:
             log.info("[%s] no posts found in the channel", pair.eitaa)
+            self._sync_pin_state(pair, entry, pinned_post_id)
+            if self.state.dirty:
+                self.state.save()
             return
         newest = max(p.id for p in posts)
+        by_id = {p.id: p for p in posts}
 
         if not entry.get("initialized"):
             self._initial_sync(pair, entry, posts)
+            self._sync_pin_state(pair, entry, pinned_post_id, by_id)
+            if self.state.dirty:
+                self.state.save()
             return
 
         last_seen = int(entry.get("last_seen_id", 0))
-        by_id = {p.id: p for p in posts}
         pending: List[Post] = []
         pending_edit_checks: List[Post] = []
         for post in posts:
@@ -204,6 +216,7 @@ class Syncer:
         if not pending:
             log.info("[%s] nothing new (newest post id=%s)", pair.eitaa, newest)
             self.state.set_baseline(entry, newest)
+            self._sync_pin_state(pair, entry, pinned_post_id, by_id)
             if self.state.dirty:
                 self.state.save()
             return
@@ -214,7 +227,331 @@ class Syncer:
             record = entry["processed"].get(str(post.id))
             if record:
                 self._check_edit(pair, entry, post, record)
+        self._sync_pin_state(pair, entry, pinned_post_id, by_id)
         self.state.save()
+
+    def _read_pinned_message_id(self, pair: ChannelPair) -> Any:
+        """Read source pin state, distinguishing no pin from an unreadable state."""
+        if not self.settings.propagate_pins:
+            return _PIN_STATE_UNAVAILABLE
+        getter = getattr(self.eitaa, "get_pinned_message_id", None)
+        if not callable(getter):
+            return _PIN_STATE_UNAVAILABLE
+        try:
+            value = getter(pair.eitaa)
+        except NotImplementedError:
+            # The public-page fallback cannot reliably identify the active pin.
+            return _PIN_STATE_UNAVAILABLE
+        except Exception as exc:
+            log.warning("[%s] could not read Eitaa pin state; keeping destination pins: %s",
+                        pair.eitaa, exc)
+            return _PIN_STATE_UNAVAILABLE
+        if value in (None, "", 0, "0"):
+            return None
+        try:
+            post_id = int(value)
+        except (TypeError, ValueError):
+            log.warning("[%s] Eitaa returned an invalid pinned message id; keeping destination pins",
+                        pair.eitaa)
+            return _PIN_STATE_UNAVAILABLE
+        return post_id if post_id > 0 else None
+
+    def _sync_pin_state(self, pair: ChannelPair, entry: dict, source_post_id: Any,
+                        posts_by_id: Optional[Dict[int, Post]] = None) -> None:
+        """Mirror only Eitaa pin changes observed after pin-sync activation.
+
+        The first successful read is a baseline: any existing source/destination
+        pins are left alone. Later pin changes are managed by the bridge, and
+        only those bridge-managed pins may be replaced or removed.
+        """
+        if source_post_id is _PIN_STATE_UNAVAILABLE or not self.settings.propagate_pins:
+            return
+        if self.settings.dry_run:
+            log.info("[%s] DRY-RUN would mirror new pin state (source post %s)",
+                     pair.eitaa, source_post_id if source_post_id is not None else "none")
+            return
+
+        pin_sync = entry.get("pin_sync")
+        if not isinstance(pin_sync, dict):
+            pin_sync = {}
+        if not pin_sync.get("state_initialized"):
+            # Do not adopt or change a pin that predates the bridge. Clear any
+            # stale local bookkeeping without making an API call.
+            pin_sync.pop("bale", None)
+            pin_sync.pop("rubika", None)
+            pin_sync["state_initialized"] = True
+            pin_sync["source_last_seen_id"] = source_post_id
+            pin_sync["active_source_id"] = None
+            entry["pin_sync"] = pin_sync
+            self.state.dirty = True
+            log.info("[%s] pin-sync baseline saved; existing pins are untouched", pair.eitaa)
+            return
+
+        last_seen = pin_sync.get("source_last_seen_id")
+        if last_seen not in (None, ""):
+            try:
+                last_seen = int(last_seen)
+            except (TypeError, ValueError):
+                last_seen = None
+        if source_post_id != last_seen:
+            pin_sync["source_last_seen_id"] = source_post_id
+            pin_sync["active_source_id"] = source_post_id
+            self.state.dirty = True
+            if source_post_id is not None:
+                log.info("[%s] new Eitaa pin detected: post %s", pair.eitaa, source_post_id)
+            else:
+                log.info("[%s] Eitaa pin removed", pair.eitaa)
+
+        active_source_id = pin_sync.get("active_source_id")
+        if active_source_id not in (None, ""):
+            try:
+                active_source_id = int(active_source_id)
+            except (TypeError, ValueError):
+                active_source_id = None
+
+        if active_source_id is not None:
+            if self._pin_post_destinations_needed(pair, entry, active_source_id):
+                post = (posts_by_id or {}).get(active_source_id)
+                if post is None:
+                    fetch_post = getattr(self.eitaa, "fetch_post", None)
+                    if callable(fetch_post):
+                        try:
+                            post = fetch_post(pair.eitaa, active_source_id)
+                        except Exception as exc:
+                            log.warning("[%s] could not fetch newly pinned Eitaa post %s: %s",
+                                        pair.eitaa, active_source_id, exc)
+                if post is None or post.is_service:
+                    log.warning("[%s] newly pinned Eitaa post %s is not available for forwarding",
+                                pair.eitaa, active_source_id)
+                else:
+                    destinations = self._pin_post_destinations_needed(
+                        pair, entry, active_source_id
+                    )
+                    if destinations:
+                        self._deliver(pair, entry, post, destinations=destinations)
+
+        managed_pin_exists = any(
+            isinstance(pin_sync.get(destination), dict)
+            and (pin_sync[destination].get("message_id") not in (None, "")
+                 or pin_sync[destination].get("cleanup_message_ids"))
+            for destination in ("bale", "rubika")
+        )
+        if active_source_id is None and not managed_pin_exists:
+            return
+
+        self._sync_pin_destination("bale", pair, entry, active_source_id)
+        if pair.rubika and self.rubika is not None:
+            self._sync_pin_destination("rubika", pair, entry, active_source_id)
+
+    def _pin_post_destinations_needed(self, pair: ChannelPair, entry: dict,
+                                      source_post_id: int) -> set[str]:
+        record = (entry.get("processed") or {}).get(str(source_post_id))
+        if not record:
+            needed = {"bale"}
+            if pair.rubika and self.rubika is not None:
+                needed.add("rubika")
+            return needed
+
+        needed: set[str] = set()
+        if (record.get("status") not in ("ok", "skipped")
+                and self.state.should_retry(entry, source_post_id, self.settings.max_attempts)):
+            needed.add("bale")
+        if pair.rubika and self.rubika is not None:
+            rubika_status = record.get("rubika_status")
+            rubika_attempts = int(record.get("rubika_attempts", 0) or 0)
+            if (rubika_status not in ("ok", "skipped")
+                    and rubika_attempts < self.settings.max_attempts):
+                needed.add("rubika")
+        return needed
+
+    @staticmethod
+    def _pin_destination_message_id(entry: dict, source_post_id: int,
+                                    destination: str) -> Any:
+        record = (entry.get("processed") or {}).get(str(source_post_id))
+        if not record:
+            return None
+        if destination == "bale":
+            if record.get("status") != "ok":
+                return None
+            value = record.get("bale_primary")
+            if value is None:
+                ids = record.get("bale_ids") or []
+                value = ids[0] if ids else None
+            try:
+                return int(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+        if record.get("rubika_status") != "ok":
+            return None
+        value = record.get("rubika_primary")
+        if value is None:
+            ids = record.get("rubika_ids") or []
+            value = ids[0] if ids else None
+        return str(value) if value not in (None, "") else None
+
+    @staticmethod
+    def _same_message_id(left: Any, right: Any) -> bool:
+        return left not in (None, "") and right not in (None, "") and str(left) == str(right)
+
+    @staticmethod
+    def _already_pinned_error(exc: Exception) -> bool:
+        text = str(exc).lower().replace("_", " ")
+        return "already pinned" in text or "message is pinned" in text
+
+    @staticmethod
+    def _already_unpinned_error(exc: Exception) -> bool:
+        text = str(exc).lower().replace("_", " ")
+        return any(token in text for token in (
+            "not pinned", "already unpinned", "message not found", "message does not exist",
+            "message not exist", "message to unpin not found",
+        ))
+
+    def _pin_destination_message(self, destination: str, pair: ChannelPair,
+                                 message_id: Any) -> None:
+        if destination == "bale":
+            if self.bale is None:
+                raise BaleError("Bale client is not configured")
+            self.bale.pin_chat_message(pair.bale, int(message_id), disable_notification=True)
+            return
+        if self.rubika is None:
+            raise RubikaError("Rubika client is not configured")
+        self.rubika.pin_chat_message(pair.rubika, str(message_id), disable_notification=True)
+
+    def _unpin_destination_message(self, destination: str, pair: ChannelPair,
+                                   message_id: Any) -> None:
+        if destination == "bale":
+            if self.bale is None:
+                raise BaleError("Bale client is not configured")
+            self.bale.unpin_chat_message(pair.bale, int(message_id))
+            return
+        if self.rubika is None:
+            raise RubikaError("Rubika client is not configured")
+        self.rubika.unpin_chat_message(pair.rubika, str(message_id))
+
+    def _sync_pin_destination(self, destination: str, pair: ChannelPair, entry: dict,
+                              source_post_id: Optional[int]) -> None:
+        if destination == "bale" and self.bale is None:
+            return
+        if destination == "rubika" and self.rubika is None:
+            return
+
+        pin_sync = entry.get("pin_sync")
+        if not isinstance(pin_sync, dict):
+            pin_sync = {}
+        destination_state = pin_sync.get(destination)
+        if not isinstance(destination_state, dict):
+            destination_state = {}
+        changed = False
+        current_message_id = destination_state.get("message_id")
+        current_source_id = destination_state.get("source_post_id")
+
+        # Retry cleanup from a previous pin replacement without affecting the
+        # currently pinned message.
+        cleanup = destination_state.get("cleanup_message_ids") or []
+        pending_cleanup: List[Any] = []
+        seen_cleanup: set[str] = set()
+        for old_id in cleanup:
+            key = str(old_id)
+            if not key or key in seen_cleanup or self._same_message_id(old_id, current_message_id):
+                continue
+            seen_cleanup.add(key)
+            try:
+                self._unpin_destination_message(destination, pair, old_id)
+            except Exception as exc:
+                if not self._already_unpinned_error(exc):
+                    pending_cleanup.append(old_id)
+                    log.warning("[%s] could not remove stale %s pin %s: %s",
+                                pair.eitaa, destination, old_id, exc)
+            else:
+                changed = True
+        if pending_cleanup:
+            if destination_state.get("cleanup_message_ids") != pending_cleanup:
+                destination_state["cleanup_message_ids"] = pending_cleanup
+                changed = True
+        elif "cleanup_message_ids" in destination_state:
+            destination_state.pop("cleanup_message_ids", None)
+            changed = True
+
+        if source_post_id is None:
+            if current_message_id not in (None, ""):
+                try:
+                    self._unpin_destination_message(destination, pair, current_message_id)
+                except Exception as exc:
+                    if not self._already_unpinned_error(exc):
+                        log.warning("[%s] could not unpin %s message %s: %s",
+                                    pair.eitaa, destination, current_message_id, exc)
+                        self._store_pin_destination_state(
+                            entry, destination, destination_state, changed=True
+                        )
+                        return
+                log.info("[%s] unpinned source message on %s", pair.eitaa, destination)
+                destination_state.pop("source_post_id", None)
+                destination_state.pop("message_id", None)
+                changed = True
+            self._store_pin_destination_state(entry, destination, destination_state, changed)
+            return
+
+        target_message_id = self._pin_destination_message_id(entry, source_post_id, destination)
+        if target_message_id is None:
+            log.warning("[%s] source post %s is not yet sent to %s; pin will retry",
+                        pair.eitaa, source_post_id, destination)
+            self._store_pin_destination_state(entry, destination, destination_state, changed)
+            return
+
+        if (self._same_message_id(current_message_id, target_message_id)
+                and str(current_source_id) == str(source_post_id)):
+            self._store_pin_destination_state(entry, destination, destination_state, changed)
+            return
+        if self._same_message_id(current_message_id, target_message_id):
+            destination_state["source_post_id"] = int(source_post_id)
+            destination_state["message_id"] = target_message_id
+            self._store_pin_destination_state(entry, destination, destination_state, changed=True)
+            return
+
+        try:
+            self._pin_destination_message(destination, pair, target_message_id)
+        except Exception as exc:
+            if not self._already_pinned_error(exc):
+                log.warning("[%s] could not pin source post %s on %s: %s",
+                            pair.eitaa, source_post_id, destination, exc)
+                self._store_pin_destination_state(entry, destination, destination_state, changed)
+                return
+
+        old_message_id = current_message_id
+        destination_state["source_post_id"] = int(source_post_id)
+        destination_state["message_id"] = target_message_id
+        changed = True
+        if old_message_id not in (None, "") and not self._same_message_id(old_message_id, target_message_id):
+            try:
+                self._unpin_destination_message(destination, pair, old_message_id)
+            except Exception as exc:
+                if not self._already_unpinned_error(exc):
+                    cleanup = destination_state.get("cleanup_message_ids") or []
+                    if not any(self._same_message_id(old_message_id, item) for item in cleanup):
+                        cleanup.append(old_message_id)
+                    destination_state["cleanup_message_ids"] = cleanup
+                    log.warning("[%s] new %s pin is set; old pin %s will retry cleanup: %s",
+                                pair.eitaa, destination, old_message_id, exc)
+            else:
+                log.info("[%s] replaced previous %s pin", pair.eitaa, destination)
+        log.info("[%s] pinned Eitaa post %s on %s", pair.eitaa, source_post_id, destination)
+        self._store_pin_destination_state(entry, destination, destination_state, changed)
+
+    def _store_pin_destination_state(self, entry: dict, destination: str,
+                                     destination_state: dict, changed: bool) -> None:
+        if not changed:
+            return
+        pin_sync = entry.setdefault("pin_sync", {})
+        if not isinstance(pin_sync, dict):
+            pin_sync = {}
+            entry["pin_sync"] = pin_sync
+        if destination_state.get("message_id") not in (None, "") or destination_state.get("cleanup_message_ids"):
+            pin_sync[destination] = destination_state
+        else:
+            pin_sync.pop(destination, None)
+        if not pin_sync:
+            entry.pop("pin_sync", None)
+        self.state.dirty = True
 
     def _stop_at_id(self, entry: dict, rubika_enabled: bool = True) -> Optional[int]:
         """Oldest post id the next read must cover (None = read the newest page).
