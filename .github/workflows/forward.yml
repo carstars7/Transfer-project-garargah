@@ -113,13 +113,19 @@ jobs:
                       collect(child)
 
           collect(updates)
+          def workflow_command_escape(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
           if not found:
-              print("No chat IDs found in pending Rubika updates. Post a test message in the channel, then run this diagnostic again.")
+              message = "No chat IDs found in pending updates. Post a test message in the channel and run this diagnostic again."
+              print(message)
+              print(f"::notice title=Rubika chat ID::{workflow_command_escape(message)}")
               raise SystemExit(0)
 
           print("Rubika chat IDs found (message contents and bot token are not printed):")
-          for chat_id, label in sorted(found.items()):
-              print(f"chat_id={chat_id}" + (f" | {label}" if label else ""))
+          for chat_id in sorted(found):
+              print(f"chat_id={chat_id}")
+              print(f"::notice title=Rubika chat ID::{workflow_command_escape(chat_id)}")
           PY
 
       - name: Forward new Eitaa posts to configured destinations
