@@ -6,8 +6,8 @@
       "initialized_at": "2026-12-19T16:24:17Z",
       "last_seen_id": 53,
       "pin_sync": {
-        "active_source_id": 52,
-        "source_last_seen_id": 52,
+        "active_source_id": 38,
+        "source_last_seen_id": 38,
         "state_initialized": true
       },
       "processed": {
@@ -313,6 +313,18 @@
           "fingerprint": "41ac073fbe81f745",
           "kind": "text",
           "media_sig": "97d170e1550eee4a",
+          "rubika_attempts": 0,
+          "rubika_fingerprint": "41ac073fbe81f745",
+          "rubika_ids": [
+            "2012369775080080047"
+          ],
+          "rubika_kind": "text",
+          "rubika_media_sig": "97d170e1550eee4a",
+          "rubika_primary": "2012369775080080047",
+          "rubika_status": "ok",
+          "rubika_text_ids": [
+            "2012369775080080047"
+          ],
           "status": "ok",
           "text_ids": [
             53
@@ -468,7 +480,7 @@
           "status": "skipped"
         },
         "52": {
-          "at": "2026-12-19T16:52:35Z",
+          "at": "2026-12-19T17:09:21Z",
           "attempts": 0,
           "bale_ids": [
             74
@@ -480,7 +492,7 @@
           "rubika_attempts": 3,
           "rubika_error": "Rubika sendContact failed: API error",
           "rubika_status": "skipped",
-          "status": "ok",
+          "status": "deleted",
           "text_ids": []
         },
         "53": {
