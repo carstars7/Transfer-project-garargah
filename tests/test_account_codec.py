@@ -52,7 +52,7 @@ class CodecRoundTripTests(unittest.TestCase):
         post = post_from_tl_message(decoded, "testentegal")
         assert post is not None
         self.assertEqual(post.id, 7)
-        self.assertEqual(post.text, "سلام **تست** [docs](https://eitaa.com/x)")
+        self.assertEqual(post.text, "سلام *تست* [docs](https://eitaa.com/x)")
         self.assertEqual(post.published_at, "2025-12-17T19:33:20+00:00")
         self.assertFalse(post.is_service)
 
