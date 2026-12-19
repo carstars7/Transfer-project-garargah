@@ -27,21 +27,21 @@ jobs:
           async def main():
               c = AccountEitaaClient(profile="eitaa2bale", timeout=40)
               cli = await c._create_client()
-              print("client ok")
+              print("::warning title=probe::client ok")
               for method, params in [
                   ("contacts.resolveUsername", {"username": "testentegal"}),
                   ("contacts.search", {"q": "testentegal", "limit": 10}),
               ]:
                   try:
                       raw = await cli.invoke(method, params)
-                      print("OK", method, repr(raw)[:1200])
+                      print("::warning title=probe::" + method + " OK " + repr(raw)[:900])
                   except Exception as exc:
-                      print("ERR", method, type(exc).__name__, str(exc)[:400])
+                      print("::warning title=probe::" + method + " ERR " + type(exc).__name__ + " " + str(exc)[:400])
               try:
                   r = await cli.dialogs.list(limit=30)
-                  print("DIALOGS", json.dumps(r)[:800])
+                  print("::warning title=probe::DIALOGS " + json.dumps(r)[:700])
               except Exception as exc:
-                  print("ERR dialogs", type(exc).__name__, str(exc)[:300])
+                  print("::warning title=probe::ERR dialogs " + type(exc).__name__ + " " + str(exc)[:300])
               try:
                   await cli.close()
               except Exception:
