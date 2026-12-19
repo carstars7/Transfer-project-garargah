@@ -108,22 +108,39 @@ jobs:
                   return "message"
               return "unknown"
 
-          def add_chat_id(chat_id, kind):
+          def descriptor(value, path, kind):
+              safe_path = "/".join(str(key) for key in path[-4:]) or "root"
+              safe_keys = ",".join(sorted(str(key) for key in value.keys())) if isinstance(value, dict) else ""
+              raw_type = value.get("update_type") or value.get("type") or "" if isinstance(value, dict) else ""
+              if not isinstance(raw_type, str) or not raw_type.isascii() or len(raw_type) > 48:
+                  raw_type = ""
+              chat = value.get("chat") if isinstance(value, dict) else None
+              chat_type = chat.get("type") or chat.get("chat_type") or "" if isinstance(chat, dict) else ""
+              if not isinstance(chat_type, str) or chat_type.lower() not in {"channel", "group", "user", "bot", "private", "supergroup"}:
+                  chat_type = ""
+              details = [f"update_type={kind}", f"path={safe_path}", f"fields={safe_keys or '-'}"]
+              if raw_type:
+                  details.append(f"api_type={raw_type}")
+              if chat_type:
+                  details.append(f"chat_type={chat_type.lower()}")
+              return " ".join(details)
+
+          def add_chat_id(chat_id, value, path, kind):
               if chat_id not in (None, ""):
-                  found.setdefault(str(chat_id), set()).add(kind)
+                  found.setdefault(str(chat_id), set()).add(descriptor(value, path, kind))
 
           def collect(value, path=()):
               if isinstance(value, dict):
                   kind = event_kind(value, path)
-                  add_chat_id(value.get("chat_id"), kind)
+                  add_chat_id(value.get("chat_id"), value, path, kind)
                   chat = value.get("chat")
                   if isinstance(chat, dict):
-                      add_chat_id(chat.get("chat_id") or chat.get("id"), kind)
+                      add_chat_id(chat.get("chat_id") or chat.get("id"), chat, (*path, "chat"), kind)
                   for key, child in value.items():
                       collect(child, (*path, key))
               elif isinstance(value, list):
-                  for child in value:
-                      collect(child, path)
+                  for index, child in enumerate(value):
+                      collect(child, (*path, str(index)))
 
           collect(updates)
 
@@ -137,9 +154,9 @@ jobs:
               raise SystemExit(0)
 
           print("Rubika chat IDs found (message contents and bot token are not printed):")
-          for chat_id, kinds in sorted(found.items()):
-              event = ",".join(sorted(kinds))
-              result = f"chat_id={chat_id} update_type={event}"
+          for chat_id, details in sorted(found.items()):
+              event = " | ".join(sorted(details))
+              result = f"chat_id={chat_id} {event}"
               print(result)
               print(f"::notice title=Rubika chat ID::{workflow_command_escape(result)}")
           PY
