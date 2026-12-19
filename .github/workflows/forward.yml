@@ -101,9 +101,16 @@ jobs:
               for key in event_keys:
                   if key in path or (isinstance(value, dict) and value.get(key) is not None):
                       return key
-              raw_type = str(value.get("update_type") or value.get("type") or "").lower() if isinstance(value, dict) else ""
+              event_data = value.get("event_data") if isinstance(value, dict) else None
+              raw_type = ""
+              if isinstance(event_data, dict):
+                  raw_type = str(event_data.get("event_type") or event_data.get("update_type") or event_data.get("type") or "").lower()
+              if not raw_type and isinstance(value, dict):
+                  raw_type = str(value.get("update_type") or value.get("type") or "").lower()
               if "channel" in raw_type and "post" in raw_type:
                   return "channel_post"
+              if "channel" in raw_type and "message" in raw_type:
+                  return "channel_message"
               if "message" in raw_type:
                   return "message"
               return "unknown"
@@ -118,29 +125,42 @@ jobs:
               chat_type = chat.get("type") or chat.get("chat_type") or "" if isinstance(chat, dict) else ""
               if not isinstance(chat_type, str) or chat_type.lower() not in {"channel", "group", "user", "bot", "private", "supergroup"}:
                   chat_type = ""
+              event_data = value.get("event_data") if isinstance(value, dict) else None
+              event_data_fields = ",".join(sorted(str(key) for key in event_data.keys())) if isinstance(event_data, dict) else ""
+              event_data_type = event_data.get("event_type") or event_data.get("update_type") or event_data.get("type") or "" if isinstance(event_data, dict) else ""
+              if not isinstance(event_data_type, str) or not event_data_type.isascii() or len(event_data_type) > 48:
+                  event_data_type = ""
               details = [f"update_type={kind}", f"path={safe_path}", f"fields={safe_keys or '-'}"]
               if raw_type:
                   details.append(f"api_type={raw_type}")
               if chat_type:
                   details.append(f"chat_type={chat_type.lower()}")
+              if event_data_fields:
+                  details.append(f"event_data_fields={event_data_fields}")
+              if event_data_type:
+                  details.append(f"event_data_type={event_data_type}")
               return " ".join(details)
 
           def add_chat_id(chat_id, value, path, kind):
               if chat_id not in (None, ""):
                   found.setdefault(str(chat_id), set()).add(descriptor(value, path, kind))
 
-          def collect(value, path=()):
+          def collect(value, path=(), inherited_chat_id=None):
               if isinstance(value, dict):
                   kind = event_kind(value, path)
-                  add_chat_id(value.get("chat_id"), value, path, kind)
+                  chat_id = value.get("chat_id") or inherited_chat_id
+                  add_chat_id(chat_id, value, path, kind)
                   chat = value.get("chat")
                   if isinstance(chat, dict):
-                      add_chat_id(chat.get("chat_id") or chat.get("id"), chat, (*path, "chat"), kind)
+                      nested_id = chat.get("chat_id") or chat.get("id")
+                      if nested_id not in (None, ""):
+                          chat_id = nested_id
+                      add_chat_id(chat_id, chat, (*path, "chat"), kind)
                   for key, child in value.items():
-                      collect(child, (*path, key))
+                      collect(child, (*path, key), chat_id)
               elif isinstance(value, list):
                   for index, child in enumerate(value):
-                      collect(child, (*path, str(index)))
+                      collect(child, (*path, str(index)), inherited_chat_id)
 
           collect(updates)
 
