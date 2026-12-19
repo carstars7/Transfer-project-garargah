@@ -540,7 +540,7 @@
           "media_sig": "c5c3b5d14ebac71b",
           "rubika_attempts": 3,
           "rubika_error": "Rubika file upload failed: URLError: <urlopen error timed out>",
-          "rubika_status": "failed",
+          "rubika_status": "skipped",
           "status": "ok",
           "text_ids": []
         },
