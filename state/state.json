@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T16:24:17Z",
-      "last_seen_id": 42,
+      "last_seen_id": 43,
       "pin_sync": {
         "active_source_id": null,
         "source_last_seen_id": 38,
@@ -380,11 +380,13 @@
             62
           ],
           "bale_primary": 62,
-          "fingerprint": "92544d13e2a0ab4e",
+          "edited_count": 1,
+          "fingerprint": "e868e92d1d1ef630",
           "kind": "text",
           "media_sig": "97d170e1550eee4a",
           "rubika_attempts": 0,
-          "rubika_fingerprint": "92544d13e2a0ab4e",
+          "rubika_edited_count": 1,
+          "rubika_fingerprint": "e868e92d1d1ef630",
           "rubika_ids": [
             "2012320747102080047"
           ],
@@ -392,12 +394,35 @@
           "rubika_media_sig": "97d170e1550eee4a",
           "rubika_primary": "2012320747102080047",
           "rubika_status": "ok",
+          "rubika_text_ids": [],
+          "status": "ok",
+          "text_ids": []
+        },
+        "43": {
+          "at": "2026-12-19T16:28:36Z",
+          "attempts": 0,
+          "bale_ids": [
+            64
+          ],
+          "bale_primary": 64,
+          "fingerprint": "39ab81ba1500a701",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "rubika_attempts": 0,
+          "rubika_fingerprint": "39ab81ba1500a701",
+          "rubika_ids": [
+            "2012321748222080047"
+          ],
+          "rubika_kind": "text",
+          "rubika_media_sig": "97d170e1550eee4a",
+          "rubika_primary": "2012321748222080047",
+          "rubika_status": "ok",
           "rubika_text_ids": [
-            "2012320747102080047"
+            "2012321748222080047"
           ],
           "status": "ok",
           "text_ids": [
-            62
+            64
           ]
         },
         "5": {
