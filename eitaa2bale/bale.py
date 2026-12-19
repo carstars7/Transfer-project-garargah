@@ -272,3 +272,17 @@ class BaleClient:
 
     def delete_message(self, chat_id: str, message_id: int) -> Any:
         return self.call("deleteMessage", {"chat_id": chat_id, "message_id": int(message_id)})
+
+    def pin_chat_message(self, chat_id: str, message_id: int,
+                         disable_notification: bool = True) -> Any:
+        return self.call("pinChatMessage", {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+            "disable_notification": bool(disable_notification),
+        })
+
+    def unpin_chat_message(self, chat_id: str, message_id: int) -> Any:
+        return self.call("unpinChatMessage", {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+        })

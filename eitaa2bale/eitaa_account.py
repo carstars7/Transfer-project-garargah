@@ -817,6 +817,88 @@ class AccountEitaaClient(EitaaClient):
                 raise LookupError(f"Eitaa channel not found: {channel} ({exc})") from exc
             raise
 
+    def get_pinned_message_id(self, channel: str) -> Optional[int]:
+        """Read the channel's active pin from ``channels.getFullChannel``.
+
+        ``None`` means the channel is known to have no pinned post. Errors are
+        raised so the caller can distinguish an unknown pin state from an
+        explicit unpin and avoid removing destination pins on a failed read.
+        """
+        peer = self._peer_reference(channel)
+        try:
+            return self._run(self._get_pinned_message_id_async(peer))
+        except EitaaSessionMissing:
+            raise
+        except Exception as exc:
+            if _looks_like_unknown_peer(exc):
+                raise LookupError(f"Eitaa channel not found: {channel} ({exc})") from exc
+            raise
+
+    async def _get_pinned_message_id_async(self, peer: str) -> Optional[int]:
+        client = self._ensure_client()
+        peers = getattr(client, "peers", None)
+        resolve = getattr(peers, "resolve", None)
+        if not callable(resolve):
+            raise RuntimeError("Eitaa client cannot resolve the channel for pin lookup")
+        resolved = await resolve(peer)
+        if not isinstance(resolved, dict) or resolved.get("_") != "inputPeerChannel":
+            return None
+        channel = {
+            "_": "inputChannel",
+            "channel_id": resolved.get("channel_id"),
+            "access_hash": resolved.get("access_hash"),
+        }
+        response = await client.invoke("channels.getFullChannel", {"channel": channel})
+        if not isinstance(response, dict) or not isinstance(response.get("full_chat"), dict):
+            raise RuntimeError("Eitaa channels.getFullChannel returned no full_chat")
+        value = response["full_chat"].get("pinned_msg_id")
+        if value in (None, "", 0, "0"):
+            return None
+        try:
+            message_id = int(value)
+        except (TypeError, ValueError):
+            raise RuntimeError("Eitaa returned an invalid pinned message id") from None
+        return message_id if message_id > 0 else None
+
+    def fetch_post(self, channel: str, message_id: int) -> Optional[Post]:
+        """Fetch one source post by id, including pins older than the read window."""
+        peer = self._peer_reference(channel)
+        try:
+            return self._run(self._fetch_post_async(peer, channel, int(message_id)))
+        except EitaaSessionMissing:
+            raise
+        except Exception as exc:
+            if _looks_like_unknown_peer(exc):
+                raise LookupError(f"Eitaa channel not found: {channel} ({exc})") from exc
+            raise
+
+    async def _fetch_post_async(self, peer: str, channel: str,
+                                message_id: int) -> Optional[Post]:
+        client = self._ensure_client()
+        peers = getattr(client, "peers", None)
+        resolve = getattr(peers, "resolve", None)
+        resolved = await resolve(peer) if callable(resolve) else None
+        params = {"id": [{"_": "inputMessageID", "id": int(message_id)}]}
+        if isinstance(resolved, dict) and resolved.get("_") == "inputPeerChannel":
+            input_channel = {
+                "_": "inputChannel",
+                "channel_id": resolved.get("channel_id"),
+                "access_hash": resolved.get("access_hash"),
+            }
+            response = await client.invoke("channels.getMessages", {
+                "channel": input_channel, **params,
+            })
+        else:
+            response = await client.invoke("messages.getMessages", params)
+        if not isinstance(response, dict):
+            return None
+        maps = _EntityMaps.from_response(response)
+        for message in response.get("messages") or []:
+            post = post_from_tl_message(message, channel, base_url=self.base_url, entities=maps)
+            if post is not None and post.id == int(message_id):
+                return post
+        return None
+
     async def _fetch_latest_async(self, peer: str, channel: str, limit_pages: int,
                                   stop_at_id: Optional[int]) -> List[Post]:
         client = self._ensure_client()

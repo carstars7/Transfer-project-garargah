@@ -65,6 +65,9 @@ class State:
             channels[eitaa] = entry
             self.dirty = True
         if entry.get("bale") != bale:
+            pin_sync = entry.get("pin_sync")
+            if isinstance(pin_sync, dict):
+                pin_sync.pop("bale", None)
             entry["bale"] = bale
             self.dirty = True
         if rubika and entry.get("rubika") != rubika:
@@ -82,6 +85,9 @@ class State:
                 for record in (entry.get("processed") or {}).values():
                     for key in rubika_fields:
                         record.pop(key, None)
+            pin_sync = entry.get("pin_sync")
+            if isinstance(pin_sync, dict):
+                pin_sync.pop("rubika", None)
             entry["rubika"] = rubika
             self.dirty = True
         entry.setdefault("last_seen_id", 0)

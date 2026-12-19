@@ -65,7 +65,11 @@ class FakeBale:
         self.sent = []
         self.edits = []
         self.deletes = []
+        self.pins = []
+        self.unpins = []
         self.fail_methods = set()
+        self.fail_pin = False
+        self.fail_unpin = False
         self._next_id = 0
 
     def _new_id(self):
@@ -136,6 +140,18 @@ class FakeBale:
         self.deletes.append((chat_id, message_id))
         return True
 
+    def pin_chat_message(self, chat_id, message_id, disable_notification=True):
+        self.pins.append((chat_id, int(message_id), disable_notification))
+        if self.fail_pin:
+            raise BaleError("Bale pinChatMessage failed: insufficient rights", error_code=400)
+        return True
+
+    def unpin_chat_message(self, chat_id, message_id):
+        self.unpins.append((chat_id, int(message_id)))
+        if self.fail_unpin:
+            raise BaleError("Bale unpinChatMessage failed: insufficient rights", error_code=400)
+        return True
+
 
 class FakeRubika:
     """Rubika Bot API stand-in; ids are strings, matching the real API."""
@@ -144,8 +160,12 @@ class FakeRubika:
         self.sent = []
         self.edits = []
         self.deletes = []
+        self.pins = []
+        self.unpins = []
         self.fail = False
         self.fail_delete = False
+        self.fail_pin = False
+        self.fail_unpin = False
         self._next_id = 0
 
     def _new_id(self):
@@ -186,18 +206,44 @@ class FakeRubika:
             raise RubikaError("Rubika delete temporarily unavailable")
         return True
 
+    def pin_chat_message(self, chat_id, message_id, disable_notification=True):
+        self.pins.append((chat_id, str(message_id), disable_notification))
+        if self.fail_pin:
+            raise RubikaError("Rubika pinChatMessage failed: insufficient rights")
+        return True
+
+    def unpin_chat_message(self, chat_id, message_id):
+        self.unpins.append((chat_id, str(message_id)))
+        if self.fail_unpin:
+            raise RubikaError("Rubika unpinChatMessage failed: insufficient rights")
+        return True
+
 
 class FakeEitaa:
     """Account-reader stand-in returning the posts the test hands it."""
 
     def __init__(self, posts, coverage=None):
         self.posts = posts
+        self.hidden_posts = {}
+        self.pinned_message_id = None
+        self.pin_read_error = None
         self.last_fetch_coverage = coverage if coverage is not None else (
             min(p.id for p in posts) if posts else None)
         self.blob = b"DATA"
 
     def fetch_latest(self, channel, limit_pages=6, stop_at_id=None):
         return sorted(self.posts, key=lambda p: p.id)
+
+    def get_pinned_message_id(self, channel):
+        if self.pin_read_error:
+            raise self.pin_read_error
+        return self.pinned_message_id
+
+    def fetch_post(self, channel, message_id):
+        for post in [*self.posts, *self.hidden_posts.values()]:
+            if post.id == int(message_id):
+                return post
+        return None
 
     def download_ref(self, ref, max_bytes):
         return self.blob
@@ -241,6 +287,138 @@ def processed_entry(state, last_seen, processed=None, initialized=True):
     entry["initialized"] = initialized
     entry["processed"] = processed or {}
     return entry
+
+
+class PinSyncTests(unittest.TestCase):
+    def _setup(self, tmp, posts, pinned_id, *, initial_sync="skip", rubika=True):
+        pair = ChannelPair("testentegal", "@testentegal", "rubika-test-chat" if rubika else "")
+        settings = Settings(
+            channels=[pair], bale_token="bale-token", rubika_token="rubika-token" if rubika else "",
+            state_path=os.path.join(tmp, "state.json"), initial_sync=initial_sync,
+        )
+        state = State.load(settings.state_path)
+        eitaa = FakeEitaa(posts)
+        eitaa.pinned_message_id = pinned_id
+        bale = FakeBale()
+        rubika_client = FakeRubika() if rubika else None
+        syncer = Syncer(settings, state, eitaa=eitaa, bale=bale, rubika=rubika_client)
+        return syncer, state, eitaa, bale, rubika_client, pair
+
+    def test_existing_source_pin_is_baselined_without_forwarding_or_destination_changes(self):
+        existing_pin = Post("testentegal", 5, text="PIN-SYNC-OLD-01: leave this alone")
+        other = Post("testentegal", 6, text="Do not backfill this unpinned post")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, state, _eitaa, bale, rubika, pair = self._setup(
+                tmp, [existing_pin, other], 5, initial_sync="skip"
+            )
+            syncer.run()
+            entry = state.channel(pair.eitaa, pair.bale, pair.rubika)
+            syncer.run()
+
+        self.assertEqual(bale.sent, [])
+        self.assertEqual(rubika.sent, [])
+        self.assertEqual(bale.pins, [])
+        self.assertEqual(rubika.pins, [])
+        self.assertEqual(bale.unpins, [])
+        self.assertEqual(rubika.unpins, [])
+        self.assertTrue(entry["pin_sync"]["state_initialized"])
+        self.assertEqual(entry["pin_sync"]["source_last_seen_id"], 5)
+        self.assertIsNone(entry["pin_sync"]["active_source_id"])
+
+    def test_replacing_preexisting_source_pin_only_mirrors_the_new_pin(self):
+        old_post = Post("testentegal", 5, text="PIN-SYNC-OLD-02: never backfill")
+        new_post = Post("testentegal", 6, text="PIN-SYNC-NEW-02: mirror this")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, _state, eitaa, bale, rubika, pair = self._setup(
+                tmp, [old_post, new_post], 5, initial_sync="skip"
+            )
+            syncer.run()  # the old pin becomes baseline only
+            eitaa.pinned_message_id = 6
+            syncer.run()  # only this later pin change is propagated
+
+        self.assertEqual([item[1]["text"] for item in bale.sent], [new_post.text])
+        self.assertEqual([item[1]["text"] for item in rubika.sent], [new_post.text])
+        self.assertEqual(bale.pins, [(pair.bale, 1, True)])
+        self.assertEqual(rubika.pins, [(pair.rubika, "R1", True)])
+        self.assertEqual(bale.unpins, [])
+        self.assertEqual(rubika.unpins, [])
+
+    def test_pin_created_after_baseline_is_forwarded_pinned_and_then_unpinned(self):
+        posts = [Post("testentegal", 1, text="اول"), Post("testentegal", 2, text="دوم")]
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, _state, eitaa, bale, rubika, pair = self._setup(
+                tmp, posts, None, initial_sync="skip"
+            )
+            syncer.run()  # establishes an empty-pin baseline
+            eitaa.pinned_message_id = 1
+            syncer.run()
+            self.assertEqual([item[1]["text"] for item in bale.sent], ["اول"])
+            self.assertEqual([item[1]["text"] for item in rubika.sent], ["اول"])
+            self.assertEqual(bale.pins, [(pair.bale, 1, True)])
+            self.assertEqual(rubika.pins, [(pair.rubika, "R1", True)])
+
+            # Replacing a bridge-managed pin pins the new message, then removes
+            # only the previous bridge-managed pin (not any pre-existing pin).
+            eitaa.pinned_message_id = 2
+            syncer.run()
+            self.assertEqual(bale.pins, [(pair.bale, 1, True), (pair.bale, 2, True)])
+            self.assertEqual(bale.unpins, [(pair.bale, 1)])
+            self.assertEqual(rubika.pins, [(pair.rubika, "R1", True), (pair.rubika, "R2", True)])
+            self.assertEqual(rubika.unpins, [(pair.rubika, "R1")])
+
+            eitaa.pinned_message_id = None
+            syncer.run()
+
+        self.assertEqual(bale.unpins, [(pair.bale, 1), (pair.bale, 2)])
+        self.assertEqual(rubika.unpins, [(pair.rubika, "R1"), (pair.rubika, "R2")])
+
+    def test_new_pin_outside_read_window_is_fetched_and_forwarded(self):
+        old_post = Post("testentegal", 5, text="PIN-SYNC-OLD-01: pin after activation")
+        newest = Post("testentegal", 20, text="Latest unpinned post")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, _state, eitaa, bale, rubika, pair = self._setup(
+                tmp, [newest], None, initial_sync="skip"
+            )
+            eitaa.hidden_posts[5] = old_post
+            syncer.run()  # baseline is no pin
+            eitaa.pinned_message_id = 5
+            syncer.run()  # this is a new pin event, even though the post is old
+        self.assertEqual([item[1]["text"] for item in bale.sent], [old_post.text])
+        self.assertEqual([item[1]["text"] for item in rubika.sent], [old_post.text])
+        self.assertEqual(bale.pins, [(pair.bale, 1, True)])
+        self.assertEqual(rubika.pins, [(pair.rubika, "R1", True)])
+
+    def test_pin_failure_retries_and_source_read_failure_never_unpins(self):
+        post = Post("testentegal", 1, text="PIN-SYNC-RETRY-01")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, _state, eitaa, bale, _rubika, pair = self._setup(
+                tmp, [post], None, rubika=False
+            )
+            syncer.run()  # establish baseline without any historical pin
+            eitaa.pinned_message_id = 1
+            bale.fail_pin = True
+            syncer.run()
+            self.assertNotIn("bale", syncer.state.channel(pair.eitaa, pair.bale)["pin_sync"])
+
+            bale.fail_pin = False
+            syncer.run()
+            self.assertEqual(bale.pins, [(pair.bale, 1, True), (pair.bale, 1, True)])
+
+            eitaa.pin_read_error = RuntimeError("temporary Eitaa read error")
+            syncer.run()
+        self.assertEqual(bale.unpins, [])
+        self.assertEqual(syncer.state.channel(pair.eitaa, pair.bale)["pin_sync"]["active_source_id"], 1)
+
+    def test_pin_sync_can_be_disabled(self):
+        post = Post("testentegal", 1, text="PIN-SYNC-OFF-01")
+        with tempfile.TemporaryDirectory() as tmp:
+            syncer, _state, _eitaa, bale, rubika, _pair = self._setup(tmp, [post], 1)
+            syncer.settings.propagate_pins = False
+            syncer.run()
+        self.assertEqual(bale.pins, [])
+        self.assertEqual(rubika.pins, [])
+        self.assertEqual(bale.sent, [])
+        self.assertEqual(rubika.sent, [])
 
 
 # --------------------------------------------------------------------------
@@ -1212,6 +1390,86 @@ class AccountDeleteDetectionTests(unittest.TestCase):
         self.assertEqual(alive, {6, 7})
         self.assertEqual(cli.invoked[0], "messages.getMessages")
 
+    def test_pinned_message_id_uses_channel_full(self):
+        class FakePeers:
+            async def resolve(self, peer):
+                return {"_": "inputPeerChannel", "channel_id": 5, "access_hash": 9}
+
+        class FakePinCli:
+            def __init__(self):
+                self.peers = FakePeers()
+                self.invoked = []
+
+            async def invoke(self, method, params=None, **kw):
+                self.invoked.append((method, params))
+                return {"_": "messages.chatFull", "full_chat": {
+                    "_": "channelFull", "pinned_msg_id": 42,
+                }}
+
+            async def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = FakePinCli()
+            client = self._client(tmp, cli)
+            pin_id = client.get_pinned_message_id("testentegal")
+            client.close()
+        self.assertEqual(pin_id, 42)
+        self.assertEqual(cli.invoked[0][0], "channels.getFullChannel")
+        self.assertEqual(cli.invoked[0][1], {
+            "channel": {"_": "inputChannel", "channel_id": 5, "access_hash": 9},
+        })
+
+    def test_missing_pinned_message_id_means_channel_is_unpinned(self):
+        class FakePeers:
+            async def resolve(self, peer):
+                return {"_": "inputPeerChannel", "channel_id": 5, "access_hash": 9}
+
+        class FakePinCli:
+            peers = FakePeers()
+
+            async def invoke(self, method, params=None, **kw):
+                return {"_": "messages.chatFull", "full_chat": {"_": "channelFull"}}
+
+            async def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._client(tmp, FakePinCli())
+            pin_id = client.get_pinned_message_id("testentegal")
+            client.close()
+        self.assertIsNone(pin_id)
+
+    def test_fetch_post_by_id_reads_an_older_channel_post(self):
+        class FakePeers:
+            async def resolve(self, peer):
+                return {"_": "inputPeerChannel", "channel_id": 5, "access_hash": 9}
+
+        class FakePinCli:
+            def __init__(self):
+                self.peers = FakePeers()
+                self.invoked = []
+
+            async def invoke(self, method, params=None, **kw):
+                self.invoked.append((method, params))
+                return {"_": "messages.messages", "messages": [
+                    tl_message(4, "پست سنجاق‌شده"),
+                ], "chats": [], "users": []}
+
+            async def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = FakePinCli()
+            client = self._client(tmp, cli)
+            post = client.fetch_post("testentegal", 4)
+            client.close()
+        self.assertIsNotNone(post)
+        self.assertEqual(post.id, 4)
+        self.assertEqual(post.text, "پست سنجاق‌شده")
+        self.assertEqual(cli.invoked[0][0], "channels.getMessages")
+        self.assertEqual(cli.invoked[0][1]["id"], [{"_": "inputMessageID", "id": 4}])
+
 
 # --------------------------------------------------------------------------
 # 7) Bale client additions
@@ -1269,6 +1527,8 @@ class BaleClientFeatureTests(unittest.TestCase):
             client.edit_message_text("@chan", 5, "جدید")
             client.edit_message_caption("@chan", 5, "کپشن")
             client.delete_message("@chan", 5)
+            client.pin_chat_message("@chan", 5)
+            client.unpin_chat_message("@chan", 5)
         self.assertTrue(captured[0]["url"].endswith("/botT/editMessageText"))
         self.assertEqual(json.loads(captured[0]["body"]),
                          {"chat_id": "@chan", "message_id": 5, "text": "جدید"})
@@ -1278,6 +1538,12 @@ class BaleClientFeatureTests(unittest.TestCase):
         self.assertTrue(captured[2]["url"].endswith("/botT/deleteMessage"))
         self.assertEqual(json.loads(captured[2]["body"]),
                          {"chat_id": "@chan", "message_id": 5})
+        self.assertTrue(captured[3]["url"].endswith("/botT/pinChatMessage"))
+        self.assertEqual(json.loads(captured[3]["body"]), {
+            "chat_id": "@chan", "message_id": 5, "disable_notification": True,
+        })
+        self.assertTrue(captured[4]["url"].endswith("/botT/unpinChatMessage"))
+        self.assertEqual(json.loads(captured[4]["body"]), {"chat_id": "@chan", "message_id": 5})
 
     def test_location_and_contact(self):
         client, captured, patcher = self._client()
@@ -1316,16 +1582,18 @@ class ConfigFeatureTests(unittest.TestCase):
         settings = Settings(channels=[ChannelPair("a", "@b")], bale_token="t")
         self.assertTrue(settings.propagate_edits)
         self.assertTrue(settings.propagate_deletes)
+        self.assertTrue(settings.propagate_pins)
         self.assertEqual(settings.edit_window, 20)
 
     def test_env_overrides(self):
         with mock.patch.dict(os.environ, {
-            "PROPAGATE_EDITS": "0", "PROPAGATE_DELETES": "false", "EDIT_WINDOW": "7",
-            "BALE_BOT_TOKEN": "t", "RUBIKA_BOT_TOKEN": "rt",
+            "PROPAGATE_EDITS": "0", "PROPAGATE_DELETES": "false", "PROPAGATE_PINS": "0",
+            "EDIT_WINDOW": "7", "BALE_BOT_TOKEN": "t", "RUBIKA_BOT_TOKEN": "rt",
         }):
             settings = load_settings("does-not-exist.json")
         self.assertFalse(settings.propagate_edits)
         self.assertFalse(settings.propagate_deletes)
+        self.assertFalse(settings.propagate_pins)
         self.assertEqual(settings.edit_window, 7)
         self.assertEqual(settings.rubika_token, "rt")
 

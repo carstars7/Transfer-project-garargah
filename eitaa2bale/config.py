@@ -55,6 +55,8 @@ class Settings:
     # forwarded is updated/removed on Bale too.
     propagate_edits: bool = True
     propagate_deletes: bool = True
+    # Mirror the source channel's active pinned post to configured destinations.
+    propagate_pins: bool = True
     # How many posts below the last forwarded one are re-read on every run to
     # look for edits / deletions.
     edit_window: int = 20
@@ -153,5 +155,6 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
         attach_source_link=_env_bool("ATTACH_SOURCE_LINK", bool(raw.get("attach_source_link", False))),
         propagate_edits=_env_bool("PROPAGATE_EDITS", bool(raw.get("propagate_edits", True))),
         propagate_deletes=_env_bool("PROPAGATE_DELETES", bool(raw.get("propagate_deletes", True))),
+        propagate_pins=_env_bool("PROPAGATE_PINS", bool(raw.get("propagate_pins", True))),
         edit_window=int(os.environ.get("EDIT_WINDOW", raw.get("edit_window", 20))),
     )
