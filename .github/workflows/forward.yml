@@ -81,13 +81,19 @@ jobs:
       - name: Publish the failure reason as an annotation
         if: failure()
         run: |
-          if [ -f "$RUNNER_TEMP/forward.log" ]; then
-            tail -n 20 "$RUNNER_TEMP/forward.log" | while IFS= read -r line; do
-              echo "::error title=Eitaa2Bale forwarder::${line}"
-            done
-          else
+          LOG="$RUNNER_TEMP/forward.log"
+          if [ ! -f "$LOG" ]; then
             echo "::error title=Eitaa2Bale forwarder::no log captured"
+            exit 0
           fi
+          # Prefer the real error lines; the verbose httpx debug output is noise.
+          REASON=$(grep -aE "ERROR|CRITICAL|Traceback|^[A-Za-z_.]+(Error|Exception):|not found|Unauthorized|failed" "$LOG" | tail -n 12)
+          if [ -z "$REASON" ]; then
+            REASON=$(tail -n 8 "$LOG")
+          fi
+          printf '%s\n' "$REASON" | while IFS= read -r line; do
+            echo "::error title=Eitaa2Bale forwarder::${line}"
+          done
 
       - name: Eitaa account session is not set yet
         if: ${{ vars.EITAA_SOURCE != 'page' && env.EITAA_SESSION_JSON == '' }}
