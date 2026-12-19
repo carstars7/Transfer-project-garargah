@@ -4,7 +4,7 @@
       "bale": "@testentegal",
       "initialized": true,
       "initialized_at": "2026-12-19T11:17:16Z",
-      "last_seen_id": 32,
+      "last_seen_id": 34,
       "processed": {
         "1": {
           "at": "2026-12-19T09:17:43Z",
@@ -221,6 +221,36 @@
           "status": "ok",
           "text_ids": [
             45
+          ]
+        },
+        "33": {
+          "at": "2026-12-19T11:18:34Z",
+          "attempts": 0,
+          "bale_ids": [
+            48
+          ],
+          "bale_primary": 48,
+          "fingerprint": "8126c60bad3fa459",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            48
+          ]
+        },
+        "34": {
+          "at": "2026-12-19T11:18:35Z",
+          "attempts": 0,
+          "bale_ids": [
+            49
+          ],
+          "bale_primary": 49,
+          "fingerprint": "4f3ade4b3bea3535",
+          "kind": "text",
+          "media_sig": "97d170e1550eee4a",
+          "status": "ok",
+          "text_ids": [
+            49
           ]
         },
         "4": {
