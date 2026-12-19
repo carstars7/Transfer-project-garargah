@@ -316,6 +316,26 @@ class SyncTests(unittest.TestCase):
             again = State.load(path)
             self.assertTrue(again.is_done(again.channel("demochan", "@testentegal"), 10))
 
+    def test_unchanged_baseline_does_not_dirty_state_or_refresh_timestamp(self):
+        state = State.load("unused.json")
+        entry = state.channel("demochan", "@testentegal")
+        state.dirty = False
+
+        state.set_baseline(entry, 42)
+        first_timestamp = entry["initialized_at"]
+        self.assertTrue(state.dirty)
+        self.assertEqual(entry["last_seen_id"], 42)
+
+        state.dirty = False
+        state.set_baseline(entry, 42)
+        self.assertFalse(state.dirty)
+        self.assertEqual(entry["initialized_at"], first_timestamp)
+
+        state.set_baseline(entry, 43)
+        self.assertTrue(state.dirty)
+        self.assertEqual(entry["last_seen_id"], 43)
+        self.assertEqual(entry["initialized_at"], first_timestamp)
+
     def test_changing_rubika_destination_invalidates_old_rubika_message_ids(self):
         state = State.load("unused.json")
         entry = state.channel("demochan", "@testentegal", "rubika-old")
